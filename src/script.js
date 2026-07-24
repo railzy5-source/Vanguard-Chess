@@ -156,6 +156,11 @@ class VanguardChessApp {
       }
     });
 
+    // Test LLM connection in background
+    if (this.llmCoach && this.llmCoach.isReady()) {
+      this.testLLMConnection().catch(() => {});
+    }
+
     this.bindEvents();
     this.applyBoardTheme(this.settings.boardTheme || 'wood');
     this.applyUiTheme(this.settings.uiTheme || 'blue');
@@ -179,6 +184,27 @@ class VanguardChessApp {
       setTimeout(() => this.triggerAiMove(), 600);
     } else {
       this.updateBestMoveArrows();
+    }
+  }
+
+  async testLLMConnection() {
+    try {
+      if (this.llmCoach && this.llmCoach.isReady()) {
+        const result = await this.llmCoach.getDeepExplanation(
+          { san: 'e4', classification: 'Good' },
+          this.game,
+          { materialDelta: 0, hangingPieces: [] }
+        );
+        if (result && result.text) {
+          console.log('✅ LLM Coach connected successfully');
+          return true;
+        }
+      }
+      console.warn('⚠️ LLM Coach not responding, using fallback');
+      return false;
+    } catch (e) {
+      console.warn('⚠️ LLM Coach not available:', e.message);
+      return false;
     }
   }
 
@@ -1106,29 +1132,35 @@ class VanguardChessApp {
   }
 
   async scrubDeepDiveToPly(plyIndex) {
-    // Ensure plyIndex is a valid number
-    if (isNaN(plyIndex) || !isFinite(plyIndex)) {
+    // SAFE: Ensure plyIndex is a valid number
+    if (plyIndex === undefined || plyIndex === null || isNaN(plyIndex) || !isFinite(plyIndex)) {
       plyIndex = 0;
     }
     
-    if (plyIndex < 0 || plyIndex > this.moveHistory.length) {
-      plyIndex = Math.max(0, Math.min(plyIndex, this.moveHistory.length));
-      return;
-    }
-
+    // SAFE: Clamp to valid range
+    plyIndex = Math.max(0, Math.min(plyIndex, this.moveHistory.length));
+    
     this.deepDivePly = plyIndex;
 
     this.deepDiveGame = new Chess();
     for (let i = 0; i < plyIndex; i++) {
       const item = this.moveHistory[i];
+      // SAFE: Skip invalid items
       if (item && item.from && item.to) {
-        this.deepDiveGame.move({ from: item.from, to: item.to, promotion: 'q' });
+        try {
+          this.deepDiveGame.move({ from: item.from, to: item.to, promotion: 'q' });
+        } catch (e) {
+          console.warn('Invalid move in deep dive replay:', item);
+        }
       }
     }
 
-    this.mainLineBoard.setChessGame(this.deepDiveGame);
-    this.mainLineBoard.setOrientation(this.playerColor);
+    if (this.mainLineBoard) {
+      this.mainLineBoard.setChessGame(this.deepDiveGame);
+      this.mainLineBoard.setOrientation(this.playerColor);
+    }
 
+    // SAFE: Set last move only if valid
     if (plyIndex > 0) {
       const last = this.moveHistory[plyIndex - 1];
       if (last && last.from && last.to) {
@@ -1141,14 +1173,17 @@ class VanguardChessApp {
     }
 
     const counter = document.getElementById('dd-ply-counter');
-    if (counter) counter.textContent = `Move ${plyIndex} / ${this.moveHistory.length}`;
+    if (counter) {
+      const total = this.moveHistory.length || 0;
+      counter.textContent = `Move ${plyIndex} / ${total}`;
+    }
 
     this.loadBranchCandidates();
     
-    // Safely render the eval graph
-    requestAnimationFrame(() => {
+    // SAFE: Render eval graph with a small delay to ensure DOM is ready
+    setTimeout(() => {
       this.renderEvalGraph();
-    });
+    }, 50);
     
     this.updateDeepDiveCoachReview(plyIndex);
   }
@@ -2122,13 +2157,18 @@ class VanguardChessApp {
     }
 
     // Reset move counts
-    this.moveClassCounts = { brilliant: 0, great: 0, best: 0, excellent: 0, inaccuracy: 0, mistake: 0, blunder: 0 };
+    this.moveClassCounts = { 
+      brilliant: 0, great: 0, best: 0, excellent: 0, 
+      inaccuracy: 0, mistake: 0, blunder: 0 
+    };
 
-    // If no moves in history, show empty state
+    const width = 600;
+    const height = 40;
+    const midY = height / 2;
+    const maxCp = 1500;
+
+    // SAFETY CHECK: If no moves in history, show empty state
     if (!this.moveHistory || this.moveHistory.length === 0) {
-      const width = 600;
-      const height = 40;
-      const midY = height / 2;
       svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
       svg.innerHTML = `
         <rect x="0" y="0" width="${width}" height="${height}" fill="#18181b" opacity="0.95"/>
@@ -2136,20 +2176,26 @@ class VanguardChessApp {
       `;
       
       // Reset count badges
-      ['count-brilliant', 'count-great', 'count-best', 'count-excellent', 'count-inaccuracy', 'count-mistake', 'count-blunder'].forEach(id => {
+      ['count-brilliant', 'count-great', 'count-best', 'count-excellent', 
+       'count-inaccuracy', 'count-mistake', 'count-blunder'].forEach(id => {
         const el = document.getElementById(id);
         if (el) el.textContent = '0';
       });
       return;
     }
 
-    // Build evaluation array from move history
+    // Build evaluation array from move history with SAFE fallbacks
     const evals = [0];
     let lastCp = 0;
 
     this.moveHistory.forEach((m, idx) => {
       let cp = lastCp;
-      if (m.scoreFromWhite !== undefined && m.scoreFromWhite !== null && !isNaN(m.scoreFromWhite)) {
+      
+      // SAFE: Check if score exists and is a valid number
+      if (m.scoreFromWhite !== undefined && 
+          m.scoreFromWhite !== null && 
+          !isNaN(m.scoreFromWhite) && 
+          isFinite(m.scoreFromWhite)) {
         cp = m.scoreFromWhite;
       } else {
         // Fallback: use a simple pattern based on move quality
@@ -2157,6 +2203,9 @@ class VanguardChessApp {
         cp = lastCp + Math.round(wave);
         cp = Math.max(-1000, Math.min(1000, cp));
       }
+      
+      // Ensure cp is a valid number
+      cp = isNaN(cp) || !isFinite(cp) ? 0 : cp;
       lastCp = cp;
       evals.push(cp);
 
@@ -2178,7 +2227,7 @@ class VanguardChessApp {
     // Update count labels
     const setEl = (id, val) => {
       const el = document.getElementById(id);
-      if (el) el.textContent = val;
+      if (el) el.textContent = val || '0';
     };
 
     setEl('count-brilliant', this.moveClassCounts.brilliant);
@@ -2188,12 +2237,6 @@ class VanguardChessApp {
     setEl('count-inaccuracy', this.moveClassCounts.inaccuracy);
     setEl('count-mistake', this.moveClassCounts.mistake);
     setEl('count-blunder', this.moveClassCounts.blunder);
-
-    // SVG Graph dimensions
-    const width = 600;
-    const height = 40;
-    const midY = height / 2;
-    const maxCp = 1500;
 
     // If we have less than 2 data points, show a simple line
     if (evals.length < 2) {
@@ -2206,28 +2249,39 @@ class VanguardChessApp {
       return;
     }
 
-    // Build points array with safe calculations
+    // SAFE: Build points array with validation
+    const totalPoints = evals.length;
     const points = evals.map((cp, idx) => {
-      const x = (idx / Math.max(1, evals.length - 1)) * width;
+      // Calculate x coordinate safely
+      let x = (idx / Math.max(1, totalPoints - 1)) * width;
+      if (isNaN(x) || !isFinite(x)) x = 0;
+      
+      // Calculate y coordinate safely
       const clamped = Math.max(-maxCp, Math.min(maxCp, cp || 0));
       const norm = clamped / maxCp;
       const compressed = Math.sign(norm) * Math.pow(Math.abs(norm), 0.75);
-      const y = midY + compressed * (midY - 3);
-      // Ensure x and y are valid numbers
+      let y = midY + compressed * (midY - 3);
+      if (isNaN(y) || !isFinite(y)) y = midY;
+      
       return { 
-        x: isNaN(x) || !isFinite(x) ? 0 : parseFloat(x.toFixed(1)), 
-        y: isNaN(y) || !isFinite(y) ? midY : parseFloat(y.toFixed(1)), 
+        x: parseFloat(x.toFixed(1)), 
+        y: parseFloat(y.toFixed(1)), 
         cp: cp || 0, 
         ply: idx 
       };
     });
 
-    // Get first and last points safely
+    // SAFE: Get first and last points with fallbacks
     const firstPoint = points[0] || { x: 0, y: midY };
     const lastPoint = points[points.length - 1] || { x: width, y: midY };
     
-    // Build points string for paths
-    const pointsStr = points.map(p => `${p.x},${p.y}`).join(' L ');
+    // SAFE: Build points string with validation
+    const validPoints = points.filter(p => 
+      p.x !== undefined && p.x !== null && !isNaN(p.x) && isFinite(p.x) &&
+      p.y !== undefined && p.y !== null && !isNaN(p.y) && isFinite(p.y)
+    );
+    
+    const pointsStr = validPoints.map(p => `${p.x},${p.y}`).join(' L ');
     const pathD = `M ${firstPoint.x},${firstPoint.y} L ${pointsStr}`;
 
     // Build area paths with safety checks
@@ -2236,12 +2290,15 @@ class VanguardChessApp {
 
     // Generate circle markers safely
     let circlesHtml = '';
-    points.forEach(p => {
+    validPoints.forEach(p => {
       // Skip if coordinates are invalid
       if (isNaN(p.x) || isNaN(p.y) || !isFinite(p.x) || !isFinite(p.y)) return;
       
       const isActive = p.ply === this.deepDivePly;
       const color = p.cp >= 0 ? '#10b981' : '#f43f5e';
+      
+      // SAFE: Only render if coordinates are within bounds
+      if (p.x < 0 || p.x > width || p.y < 0 || p.y > height) return;
       
       if (isActive) {
         circlesHtml += `
@@ -2253,13 +2310,20 @@ class VanguardChessApp {
       }
     });
 
-    // Set SVG content
+    // SAFE: Set SVG content with bounds checking
     svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
     svg.innerHTML = `
-      <path d="${blackAreaD}" fill="#18181b" opacity="0.95"/>
-      <path d="${whiteAreaD}" fill="#f4f4f5" opacity="0.95"/>
-      <path d="${pathD}" fill="none" stroke="#2563eb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-      ${circlesHtml}
+      <defs>
+        <clipPath id="eval-clip">
+          <rect x="0" y="0" width="${width}" height="${height}"/>
+        </clipPath>
+      </defs>
+      <g clip-path="url(#eval-clip)">
+        <path d="${blackAreaD}" fill="#18181b" opacity="0.95"/>
+        <path d="${whiteAreaD}" fill="#f4f4f5" opacity="0.95"/>
+        <path d="${pathD}" fill="none" stroke="#2563eb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+        ${circlesHtml}
+      </g>
     `;
 
     // Click handler for points to scrub Deep Dive position
