@@ -28,10 +28,25 @@ export class LLMCoach {
     this.failureCount = 0;
     this.maxFailures = 3;
     this.requestTimeoutMs = 12000;
+    
+    // Track if worker is available
+    this.workerAvailable = false;
+    this.workerChecked = false;
   }
 
   isReady() {
-    return typeof WORKER_URL === 'string' && WORKER_URL.trim().length > 0 && this.failureCount < this.maxFailures;
+    // Check if we should use LLM
+    if (typeof WORKER_URL !== 'string' || WORKER_URL.trim().length === 0) {
+      return false;
+    }
+    
+    // If we've checked and worker is available, use it
+    if (this.workerChecked) {
+      return this.workerAvailable && this.failureCount < this.maxFailures;
+    }
+    
+    // First check - assume available until proven otherwise
+    return this.failureCount < this.maxFailures;
   }
 
   /**
@@ -42,7 +57,8 @@ export class LLMCoach {
    * @param {object} facts - output of FactsEngine.analyze(game)
    */
   async getDeepExplanation(moveResult, game, facts) {
-    if (!this.isReady()) {
+    // If not ready or no game, return fallback immediately
+    if (!this.isReady() || !game) {
       return this.getFallbackExplanation(moveResult, facts);
     }
 
@@ -57,6 +73,11 @@ export class LLMCoach {
     try {
       const payload = this.buildPayload(moveResult, game, facts);
       const explanation = await this.callWorker(payload);
+      
+      // Mark worker as available
+      this.workerAvailable = true;
+      this.workerChecked = true;
+      
       this.setCached(cacheKey, explanation);
       this.failureCount = 0;
       this.lastRequestTime = Date.now();
@@ -64,7 +85,16 @@ export class LLMCoach {
     } catch (error) {
       this.failureCount++;
       this.lastRequestTime = Date.now();
-      console.warn(`LLM Coach: worker request failed (${this.failureCount}/${this.maxFailures}):`, error.message || error);
+      
+      // If we've failed multiple times, mark worker as unavailable
+      if (this.failureCount >= this.maxFailures) {
+        this.workerAvailable = false;
+        this.workerChecked = true;
+        console.warn(`LLM Coach: Worker disabled after ${this.failureCount} failures`);
+      } else {
+        console.warn(`LLM Coach: worker request failed (${this.failureCount}/${this.maxFailures}):`, error.message || error);
+      }
+      
       return this.getFallbackExplanation(moveResult, facts);
     }
   }
@@ -104,7 +134,9 @@ export class LLMCoach {
     const timeout = setTimeout(() => controller.abort(), this.requestTimeoutMs);
 
     try {
-      const res = await fetch(`${WORKER_URL.replace(/\/$/, '')}/explain`, {
+      const url = `${WORKER_URL.replace(/\/$/, '')}/explain`;
+      
+      const res = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
@@ -112,17 +144,29 @@ export class LLMCoach {
       });
 
       if (!res.ok) {
-        const errBody = await res.json().catch(() => ({}));
+        let errBody = {};
+        try {
+          errBody = await res.json();
+        } catch (e) {
+          // If response is not JSON, use status text
+          errBody = { error: res.statusText || `HTTP ${res.status}` };
+        }
         throw new Error(errBody.error || `Worker responded with ${res.status}`);
       }
 
       const data = await res.json();
       return {
-        text: data.rationale || '',
-        rationale: data.rationale || '',
+        text: data.rationale || data.text || '',
+        rationale: data.rationale || data.text || '',
         enemyPlan: data.enemyPlan || '',
         warning: data.warning || ''
       };
+    } catch (error) {
+      // If it's an AbortError, provide a more specific message
+      if (error.name === 'AbortError') {
+        throw new Error('Request timed out');
+      }
+      throw error;
     } finally {
       clearTimeout(timeout);
     }
