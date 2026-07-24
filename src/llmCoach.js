@@ -1,268 +1,129 @@
 /**
- * LLM Coach Module
+ * Engine Coach Module (No LLM)
  * ------------------------------------------------------------------
- * Calls a Cloudflare Worker (see /worker) to get deep, LLM-written coaching
- * commentary grounded in real Stockfish facts (classification, best line,
- * hanging pieces, material). The worker holds the real API key server-side —
- * this file never sees or stores a secret, unlike the earlier direct-from-
- * browser attempt.
- *
- * If the worker isn't deployed yet, is unreachable, times out, or fails
- * repeatedly, this class transparently falls back to a solid built-in
- * heuristic explanation so the app never breaks or hangs.
+ * Generates structured, 100% deterministic coaching commentary and tips
+ * using raw game state facts and Stockfish evaluation metrics.
  */
-
-// Set this to your deployed worker URL (see worker/README.md, step 2).
-// Leave blank to skip LLM calls entirely and always use the heuristic coach.
-const WORKER_URL = 'https://vanguard-chess-coach.railzy5.workers.dev';
 
 const PIECE_NAMES = { p: 'pawn', n: 'knight', b: 'bishop', r: 'rook', q: 'queen', k: 'king' };
 
 export class LLMCoach {
   constructor() {
+    // Keep constructor signatures intact for app backwards compatibility
     this.cache = new Map();
-    this.cacheTTL = 24 * 60 * 60 * 1000; // 24 hours
-
-    this.lastRequestTime = 0;
-    this.minRequestInterval = 1500;
-    this.failureCount = 0;
-    this.maxFailures = 3;
-    this.requestTimeoutMs = 12000;
-    
-    // Track if worker is available
-    this.workerAvailable = false;
-    this.workerChecked = false;
   }
 
   isReady() {
-    // Check if we should use LLM
-    if (typeof WORKER_URL !== 'string' || WORKER_URL.trim().length === 0) {
-      return false;
-    }
-    
-    // If we've checked and worker is available, use it
-    if (this.workerChecked) {
-      return this.workerAvailable && this.failureCount < this.maxFailures;
-    }
-    
-    // First check - assume available until proven otherwise
-    return this.failureCount < this.maxFailures;
+    return true; // Always ready since it evaluates instantly client-side
   }
 
   /**
-   * Generate a deep coaching explanation for a move. Always resolves (never
-   * throws) - falls back to the heuristic explanation on any failure.
+   * Generates localized text tips directly from Stockfish outputs.
    * @param {object} moveResult - { san, piece, isCapture, isCheck, isCheckmate, isBook, openingName, classification, bestMoveSan, bestLineSan }
    * @param {import('chess.js').Chess} game
    * @param {object} facts - output of FactsEngine.analyze(game)
    */
   async getDeepExplanation(moveResult, game, facts) {
-    // If not ready or no game, return fallback immediately
-    if (!this.isReady() || !game) {
-      return this.getFallbackExplanation(moveResult, facts);
-    }
-
-    const cacheKey = this.getCacheKey(moveResult, game);
-    const cached = this.getCached(cacheKey);
-    if (cached) return cached;
-
-    const now = Date.now();
-    const wait = this.minRequestInterval - (now - this.lastRequestTime);
-    if (wait > 0) await new Promise(r => setTimeout(r, wait));
-
-    try {
-      const payload = this.buildPayload(moveResult, game, facts);
-      const explanation = await this.callWorker(payload);
-      
-      // Mark worker as available
-      this.workerAvailable = true;
-      this.workerChecked = true;
-      
-      this.setCached(cacheKey, explanation);
-      this.failureCount = 0;
-      this.lastRequestTime = Date.now();
-      return explanation;
-    } catch (error) {
-      this.failureCount++;
-      this.lastRequestTime = Date.now();
-      
-      // If we've failed multiple times, mark worker as unavailable
-      if (this.failureCount >= this.maxFailures) {
-        this.workerAvailable = false;
-        this.workerChecked = true;
-        console.warn(`LLM Coach: Worker disabled after ${this.failureCount} failures`);
-      } else {
-        console.warn(`LLM Coach: worker request failed (${this.failureCount}/${this.maxFailures}):`, error.message || error);
-      }
-      
-      return this.getFallbackExplanation(moveResult, facts);
-    }
-  }
-
-  buildPayload(moveResult, game, facts) {
-    const piece = moveResult.piece || 'p';
-    const hangingOpponent = (facts?.hangingPieces || []).filter(h => !h.isOwnerTurn);
-    const hangingOwn = (facts?.hangingPieces || []).filter(h => h.isOwnerTurn);
-
-    let materialSummary = '';
-    if (facts && typeof facts.materialDelta === 'number' && facts.materialDelta !== 0) {
-      const pawns = (Math.abs(facts.materialDelta) / 100).toFixed(1);
-      materialSummary = facts.materialDelta > 0 ? `White is up ${pawns} pawns of material` : `Black is up ${pawns} pawns of material`;
-    }
-
-    return {
-      san: moveResult.san || '',
-      classification: moveResult.classification || 'Good',
-      turn: game.turn() === 'w' ? 'White' : 'Black',
-      pieceName: PIECE_NAMES[piece] || 'piece',
-      isBook: !!moveResult.isBook,
-      openingName: moveResult.openingName || '',
-      isCapture: !!moveResult.isCapture,
-      isCheck: !!moveResult.isCheck,
-      isCheckmate: !!moveResult.isCheckmate,
-      bestMoveSan: moveResult.bestMoveSan || '',
-      bestLineSan: moveResult.bestLineSan || '',
-      hangingOwn: hangingOwn.length ? `Your ${hangingOwn[0].name} on ${hangingOwn[0].square} is currently undefended.` : '',
-      hangingOpponent: hangingOpponent.length ? `The opponent's ${hangingOpponent[0].name} on ${hangingOpponent[0].square} is currently undefended.` : '',
-      materialSummary,
-      fen: game.fen()
-    };
-  }
-
-  async callWorker(payload) {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), this.requestTimeoutMs);
-
-    try {
-      const url = `${WORKER_URL.replace(/\/$/, '')}/explain`;
-      
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-        signal: controller.signal
-      });
-
-      if (!res.ok) {
-        let errBody = {};
-        try {
-          errBody = await res.json();
-        } catch (e) {
-          // If response is not JSON, use status text
-          errBody = { error: res.statusText || `HTTP ${res.status}` };
-        }
-        throw new Error(errBody.error || `Worker responded with ${res.status}`);
-      }
-
-      const data = await res.json();
-      return {
-        text: data.rationale || data.text || '',
-        rationale: data.rationale || data.text || '',
-        enemyPlan: data.enemyPlan || '',
-        warning: data.warning || ''
-      };
-    } catch (error) {
-      // If it's an AbortError, provide a more specific message
-      if (error.name === 'AbortError') {
-        throw new Error('Request timed out');
-      }
-      throw error;
-    } finally {
-      clearTimeout(timeout);
-    }
-  }
-
-  /**
-   * Built-in heuristic explanation used whenever the LLM worker is not
-   * configured, unreachable, or failing. Grounded in real FactsEngine data
-   * (hanging pieces, material) rather than pure genericisms.
-   */
-  getFallbackExplanation(moveResult, facts) {
     const san = moveResult.san || '...';
-    const classification = moveResult.classification || 'Good';
-    const isBook = moveResult.isBook || false;
+    const classification = moveResult.classification?.toLowerCase() || 'good';
+    const isBook = !!moveResult.isBook;
     const openingName = moveResult.openingName || '';
-    const isCapture = moveResult.isCapture || false;
-    const isCheck = moveResult.isCheck || false;
-    const isCheckmate = moveResult.isCheckmate || false;
+    const isCapture = !!moveResult.isCapture;
+    const isCheck = !!moveResult.isCheck;
+    const isCheckmate = !!moveResult.isCheckmate;
     const bestMoveSan = moveResult.bestMoveSan || '';
     const bestLineSan = moveResult.bestLineSan || '';
 
-    let factAdvice = '';
-    let factWarning = '';
-    if (facts) {
-      const hangingOpponent = facts.hangingPieces?.filter(h => !h.isOwnerTurn) || [];
-      const hangingCurrent = facts.hangingPieces?.filter(h => h.isOwnerTurn) || [];
+    let text = `You played ${san}.`;
+    let rationale = `The position remains balanced. Focus on controlling the center and piece activity.`;
+    let enemyPlan = `The opponent will likely look to develop pieces and seek tactical counterplay.`;
+    let warning = ``;
 
-      if (hangingOpponent.length > 0) {
-        const h = hangingOpponent[0];
-        factAdvice = `The opponent's ${h.name} on ${h.square} is currently hanging.`;
-      } else if (hangingCurrent.length > 0) {
-        const h = hangingCurrent[0];
-        factWarning = `Your ${h.name} on ${h.square} is currently undefended.`;
-      }
+    // 1. Gather Tactical State Facts
+    const hangingOpponent = facts?.hangingPieces?.filter(h => !h.isOwnerTurn) || [];
+    const hangingOwn = facts?.hangingPieces?.filter(h => h.isOwnerTurn) || [];
+    
+    let materialStr = '';
+    if (facts && typeof facts.materialDelta === 'number' && facts.materialDelta !== 0) {
+      const pawns = (Math.abs(facts.materialDelta) / 100).toFixed(1);
+      materialStr = facts.materialDelta > 0 ? `White is ahead by ${pawns} pawns.` : `Black is ahead by ${pawns} pawns.`;
     }
 
+    // 2. Build Structural Warnings
+    if (hangingOwn.length > 0) {
+      warning = `Be careful! Your ${hangingOwn[0].name} on ${hangingOwn[0].square} is undefended and exposed to attack.`;
+    }
+
+    // 3. Process Engine Classifications
     if (isCheckmate) {
-      return {
-        text: `Checkmate! ${san} finishes the game.`,
-        rationale: `The enemy king has no escape square, no way to block, and no way to capture the checking piece.`,
-        enemyPlan: `No defensive resources were left.`,
-        warning: ``
-      };
+      text = `Checkmate! ${san} delivers the game-winning blow.`;
+      rationale = `The enemy king is trapped with no legal moves to escape or block the check.`;
+      enemyPlan = `Game Over.`;
+      warning = ``;
+      return { text, rationale, enemyPlan, warning };
     }
 
     if (isBook && openingName) {
-      return {
-        text: `Book move: ${san} (${openingName}).`,
-        rationale: `This follows established opening theory — principled development and central control.`,
-        enemyPlan: `Expect a challenge to your center with a pawn break soon.`,
-        warning: factWarning || `Keep your pieces coordinated and avoid overextending.`
-      };
+      text = `Book move: ${san}.`;
+      rationale = `This move follows theoretical lines belonging to the ${openingName}. It maintains structural soundness.`;
+      enemyPlan = `Your opponent will likely continue standard opening development inside this line.`;
+      return { text, rationale, enemyPlan, warning };
     }
 
-    const lineNote = bestLineSan ? ` The engine's main line here runs ${bestLineSan}.` : '';
-    const betterNote = (bestMoveSan && bestMoveSan !== san) ? ` ${bestMoveSan} was rated higher here.` : '';
+    switch (classification) {
+      case 'brilliant':
+        text = `Brilliant move! ${san} is a stellar tactical find.`;
+        rationale = `This move works due to hidden tactical combinations. The engine prefers this sacrifice or sharp sequence over standard defensive options.`;
+        if (bestLineSan) rationale += ` Expected continuation: ${bestLineSan}.`;
+        break;
 
-    const byClass = {
-      'Brilliant': `${san} is a brilliant, only-move-caliber tactical strike.${lineNote}`,
-      'Best Move': `${san} is the engine's top choice in this position.${lineNote}`,
-      'Excellent': `${san} is a strong move that improves your coordination and control.${lineNote}`,
-      'Good': `${san} is a sound, reasonable move.${betterNote}`,
-      'Inaccuracy': `${san} lets go of some advantage.${betterNote}`,
-      'Mistake': `${san} gives back real advantage.${betterNote}`,
-      'Blunder': `${san} is a serious blunder.${betterNote}`
-    };
+      case 'great':
+        text = `Great move! ${san} is the sharpest line in this position.`;
+        rationale = `You found a critical continuation that maximizes your spatial or material advantage over alternative options.`;
+        break;
 
-    const rationale = (byClass[classification] || `${san} keeps the game going.${betterNote}`) + (factAdvice ? ` ${factAdvice}` : '');
+      case 'best':
+        text = `Best move. ${san} matches the engine's top choice perfectly.`;
+        rationale = `This move optimizes your position accurately.`;
+        if (isCapture) rationale += ` You accurately captured material to progress your position.`;
+        if (isCheck) rationale += ` Forcing a check here disrupts the opponent's immediate plans.`;
+        break;
 
-    return {
-      text: byClass[classification] ? byClass[classification].split('.')[0] + '.' : `You played ${san}.`,
-      rationale,
-      enemyPlan: isCheck ? `The opponent must respond to the check immediately.` : `Expect the opponent to look for active counterplay.`,
-      warning: factWarning || (isCapture ? `Make sure your capturing piece is actually safe from recapture.` : `Keep an eye on king safety and any long-range pins.`)
-    };
-  }
+      case 'excellent':
+      case 'good':
+        text = `${san} is a solid, playable choice.`;
+        rationale = `This move maintains the integrity of your position without conceding significant tactical leverage.`;
+        if (bestMoveSan && bestMoveSan !== san) {
+          rationale += ` However, Stockfish noted a slightly sharper alternative with ${bestMoveSan}.`;
+        }
+        break;
 
-  getCacheKey(moveResult, game) {
-    return `${game.fen()}_${moveResult.san || ''}`;
-  }
+      case 'inaccuracy':
+        text = `${san} is an inaccuracy.`;
+        rationale = `While not entirely fatal, this move gives away the initiative. The engine highly preferred playing ${bestMoveSan} instead.`;
+        if (bestLineSan) enemyPlan = `The opponent should reply with lines around ${bestLineSan} to apply pressure.`;
+        break;
 
-  getCached(key) {
-    const entry = this.cache.get(key);
-    if (!entry) return null;
-    if (Date.now() - entry.timestamp > this.cacheTTL) {
-      this.cache.delete(key);
-      return null;
+      case 'mistake':
+        text = `${san} is a mistake.`;
+        rationale = `This move voluntarily weakens your tactical positioning. Stockfish recommends ${bestMoveSan} to maintain optimal counterplay.`;
+        if (hangingOpponent.length > 0) {
+          rationale += ` You missed an active target: the opponent's ${hangingOpponent[0].name} on ${hangingOpponent[0].square} is currently hanging.`;
+        }
+        break;
+
+      case 'blunder':
+        text = `Blunder! ${san} drops major tactical control.`;
+        rationale = `This move severely compromises your position. You should have played ${bestMoveSan} to stay secure.`;
+        if (bestLineSan) enemyPlan = `Your opponent's best response sequence is: ${bestLineSan}. Expect them to exploit this pattern immediately.`;
+        break;
     }
-    return entry.data;
-  }
 
-  setCached(key, data) {
-    this.cache.set(key, { data, timestamp: Date.now() });
-    if (this.cache.size > 100) {
-      const firstKey = this.cache.keys().next().value;
-      this.cache.delete(firstKey);
+    // 4. Inject Material Updates into the Plan if applicable
+    if (materialStr) {
+      enemyPlan += ` ${materialStr}`;
     }
+
+    return { text, rationale, enemyPlan, warning };
   }
 }
