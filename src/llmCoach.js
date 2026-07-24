@@ -14,7 +14,7 @@
 
 // Set this to your deployed worker URL (see worker/README.md, step 2).
 // Leave blank to skip LLM calls entirely and always use the heuristic coach.
-const WORKER_URL = '';
+const WORKER_URL = 'https://vanguard-chess-coach.railzy5.workers.dev';
 
 const PIECE_NAMES = { p: 'pawn', n: 'knight', b: 'bishop', r: 'rook', q: 'queen', k: 'king' };
 
