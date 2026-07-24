@@ -204,19 +204,19 @@ export class CoachNaomi {
         }
 
         let cardsHtml = '';
-        if (this.lastRationale) {
+        if (this.lastRationale && this.lastRationale.trim().length > 0) {
           cardsHtml += `
             <div id="coach-rationale-card" class="p-2 bg-blue-950/40 rounded border border-blue-800/50 text-xs">
               <span class="font-bold text-blue-400">Strategic Rationale & Aim:</span> ${this.lastRationale}
             </div>`;
         }
-        if (breakdown.enemyPlan) {
+        if (breakdown.enemyPlan && breakdown.enemyPlan.trim().length > 0) {
           cardsHtml += `
             <div id="coach-enemyplan-card" class="p-2 bg-purple-950/40 rounded border border-purple-800/50 text-xs">
               <span class="font-bold text-purple-400">Opponent Intention:</span> ${breakdown.enemyPlan}
             </div>`;
         }
-        if (this.lastWarning) {
+        if (this.lastWarning && this.lastWarning.trim().length > 0) {
           cardsHtml += `
             <div id="coach-warning-card" class="p-2 bg-amber-950/40 rounded border border-amber-800/50 text-xs">
               <span class="font-bold text-amber-400">What to watch out for:</span> ${this.lastWarning}
@@ -426,20 +426,25 @@ export class CoachNaomi {
    */
   computePositionFacts(game) {
     if (!game) return null;
-    const facts = FactsEngine.analyze(game);
-    if (!facts) return null;
+    try {
+      const facts = FactsEngine.analyze(game);
+      if (!facts) return null;
 
-    const hangingCurrent = facts.hangingPieces.filter(h => h.isOwnerTurn);
-    const hangingOpponent = facts.hangingPieces.filter(h => !h.isOwnerTurn);
+      const hangingCurrent = facts.hangingPieces ? facts.hangingPieces.filter(h => h.isOwnerTurn) : [];
+      const hangingOpponent = facts.hangingPieces ? facts.hangingPieces.filter(h => !h.isOwnerTurn) : [];
 
-    return {
-      inCheck: facts.inCheck,
-      isCheckmate: facts.isCheckmate,
-      hangingCurrent,
-      hangingOpponent,
-      forks: facts.forks,
-      materialDelta: facts.materialDelta
-    };
+      return {
+        inCheck: facts.inCheck || false,
+        isCheckmate: facts.isCheckmate || false,
+        hangingCurrent,
+        hangingOpponent,
+        forks: facts.forks || [],
+        materialDelta: facts.materialDelta || 0
+      };
+    } catch (e) {
+      console.warn('Error computing position facts:', e);
+      return null;
+    }
   }
 
   /**
@@ -451,10 +456,18 @@ export class CoachNaomi {
     let llmExplanation = null;
     if (moveResult.game && window.app?.llmCoach) {
       try {
-        const facts = moveResult.facts || this.computePositionFacts(moveResult.game);
-        llmExplanation = await window.app.llmCoach.getDeepExplanation(moveResult, moveResult.game, facts);
+        // Ensure we have facts
+        let facts = moveResult.facts;
+        if (!facts) {
+          facts = this.computePositionFacts(moveResult.game);
+        }
+        // Get LLM explanation with proper error handling
+        if (window.app.llmCoach.isReady()) {
+          llmExplanation = await window.app.llmCoach.getDeepExplanation(moveResult, moveResult.game, facts);
+        }
       } catch (e) {
         console.warn('LLM explanation failed:', e);
+        llmExplanation = null;
       }
     }
 
@@ -494,8 +507,8 @@ export class CoachNaomi {
       const classification = moveResult.classification || 'Good';
       const san = moveResult.san || '';
 
-      // Use LLM explanation if available
-      if (llmExplanation) {
+      // Use LLM explanation if available and valid
+      if (llmExplanation && llmExplanation.text && llmExplanation.text.trim().length > 0) {
         this.speak(llmExplanation.text, this.getEmotionByClass(classification), {
           rationale: llmExplanation.rationale || '',
           enemyPlan: llmExplanation.enemyPlan || '',
@@ -562,7 +575,7 @@ export class CoachNaomi {
     const san = moveResult.san || '';
 
     // Use LLM for opponent move analysis if available
-    if (llmExplanation) {
+    if (llmExplanation && llmExplanation.text && llmExplanation.text.trim().length > 0) {
       this.speak(llmExplanation.text, this.getOpponentEmotionByClass(classification), {
         rationale: llmExplanation.rationale || '',
         enemyPlan: llmExplanation.enemyPlan || '',
@@ -590,15 +603,19 @@ export class CoachNaomi {
     }
 
     let warning = '';
-    const facts = moveResult.facts || this.computePositionFacts(moveResult.game);
-    if (facts) {
-      if (facts.hangingCurrent.length > 0) {
-        const h = facts.hangingCurrent[0];
-        warning = `Warning: Opponent's move puts your ${h.name} on ${h.square} under direct threat!`;
-      } else if (facts.hangingOpponent.length > 0) {
-        const h = facts.hangingOpponent[0];
-        warning = `Tactical Opportunity: The opponent left their ${h.name} on ${h.square} undefended!`;
+    try {
+      const facts = moveResult.facts || this.computePositionFacts(moveResult.game);
+      if (facts) {
+        if (facts.hangingCurrent && facts.hangingCurrent.length > 0) {
+          const h = facts.hangingCurrent[0];
+          warning = `Warning: Opponent's move puts your ${h.name} on ${h.square} under direct threat!`;
+        } else if (facts.hangingOpponent && facts.hangingOpponent.length > 0) {
+          const h = facts.hangingOpponent[0];
+          warning = `Tactical Opportunity: The opponent left their ${h.name} on ${h.square} undefended!`;
+        }
       }
+    } catch (e) {
+      console.warn('Error getting facts for warning:', e);
     }
 
     if (!warning) {
@@ -631,20 +648,20 @@ export class CoachNaomi {
       "Rewinding time! A second chance is always sweet. Make it count!",
       "Undo! Great choice—let's locate a more decisive line."
     ];
-    this.speak(lines[Math.floor(Math.random() * lines.length)], 'supportive');
+    this.speak(lines[Math.floor(Math.random() * lines.length)], 'supportive', null, true);
   }
 
   /**
    * React to Resign action
    */
   reactToResign() {
-    this.speak("Conceding this one? Don't worry. A wise player knows when to reset. Let's jump into Deep Dive and review the critical moment!", 'supportive');
+    this.speak("Conceding this one? Don't worry. A wise player knows when to reset. Let's jump into Deep Dive and review the critical moment!", 'supportive', null, true);
   }
 
   /**
    * React when entering Deep Dive mode
    */
   reactToDeepDive() {
-    this.speak("Welcome to Deep Dive review! Tap any candidate move in the Branch List to see a 10-ply continuation on the Branch Board!", 'tactical');
+    this.speak("Welcome to Deep Dive review! Tap any candidate move in the Branch List to see a 10-ply continuation on the Branch Board!", 'tactical', null, true);
   }
 }
