@@ -55,9 +55,25 @@
         <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           
           <!-- LEFT SIDEBAR: Coach & Match Stats (lg:col-span-3) -->
-          <aside class="lg:col-span-3 flex flex-col gap-4 w-full">
+          <aside class="lg:col-span-3 lg:sticky lg:top-24 self-start flex flex-col gap-4 w-full">
             <!-- Coach Hikari Container -->
             <div id="coach-container-play" class="w-full"></div>
+
+            <!-- Tactical Threat Radar Card -->
+            <div id="threat-radar-card" class="bg-[#16161a] border border-[#2a2a2e] rounded-xl p-4 flex flex-col gap-3 shadow-lg hover:border-amber-500/20 transition-colors">
+              <div class="border-b border-[#2a2a2e] pb-2 flex items-center justify-between">
+                <h3 class="text-xs uppercase text-zinc-400 font-extrabold tracking-wider flex items-center gap-1.5">
+                  <span class="w-2 h-2 rounded-full bg-amber-500 animate-pulse"></span>
+                  Tactical Hazard Radar
+                </h3>
+                <span id="threat-radar-indicator" class="text-[9px] uppercase font-mono px-2 py-0.5 rounded bg-amber-500/10 text-amber-400 border border-amber-500/20">LIVE HUD</span>
+              </div>
+              <div id="threat-radar-list" class="flex flex-col gap-2.5 text-xs text-zinc-300">
+                <div class="text-zinc-500 italic text-center py-4">
+                  Make your first move to initialize real-time prophylaxis & tactical warnings.
+                </div>
+              </div>
+            </div>
 
             <!-- Match Stats Card -->
             <div class="bg-[#16161a] border border-[#2a2a2e] rounded-xl p-4 flex flex-col gap-4 shadow-lg">
@@ -114,10 +130,47 @@
               </div>
             </div>
 
+            <!-- Refutation Simulator Active Banner -->
+            <div id="refutation-banner" class="w-full max-w-[540px] hidden flex flex-col gap-2 p-3 bg-red-950/40 border-l-4 border-red-500 border-y border-r border-red-900/40 rounded-lg shadow-md">
+              <div class="flex items-center justify-between">
+                <span class="text-xs font-extrabold text-red-400 tracking-wider flex items-center gap-1.5">
+                  <span class="animate-pulse">⚔️</span> REFUTATION TRAINING ACTIVE
+                </span>
+                <button id="btn-exit-refutation" onclick="window.app.exitRefutationTraining()" class="px-2.5 py-1 bg-red-600 hover:bg-red-500 text-white font-extrabold rounded text-[10px] transition-all cursor-pointer">
+                  ↩️ EXIT & RETURN
+                </button>
+              </div>
+              <p class="text-[11px] text-zinc-300 leading-relaxed">
+                Naomi playing as opponent to punish your mistake. Can you defend against the threats?
+              </p>
+            </div>
+
+            <!-- Sandbox Mode Active Banner -->
+            <div id="sandbox-banner" class="w-full max-w-[540px] hidden flex flex-col gap-2 p-3 bg-amber-950/40 border-l-4 border-amber-500 border-y border-r border-amber-900/40 rounded-lg shadow-md mb-2">
+              <div class="flex items-center justify-between">
+                <span class="text-xs font-extrabold text-amber-400 tracking-wider flex items-center gap-1.5">
+                  <span class="animate-pulse">🧪</span> SANDBOX CALCULATION ACTIVE
+                </span>
+                <button id="btn-exit-sandbox" onclick="window.app.exitSandboxMode()" class="px-2.5 py-1 bg-amber-600 hover:bg-amber-500 text-black font-extrabold rounded text-[10px] transition-all cursor-pointer">
+                  ↩️ EXIT SANDBOX
+                </button>
+              </div>
+              <p class="text-[11px] text-zinc-300 leading-relaxed flex items-center justify-between gap-2">
+                <span>Play out lines freely to calculate tactics! Real-time Stockfish eval tracks your branch.</span>
+                <span id="sandbox-eval-text" class="px-1.5 py-0.5 rounded bg-black/40 font-mono text-amber-300 font-extrabold text-[10px] border border-amber-500/20">0.0</span>
+              </p>
+              <div id="sandbox-moves-line" class="text-[10px] font-mono text-zinc-400 italic bg-black/20 p-1 rounded border border-amber-500/10">
+                Moves: None
+              </div>
+            </div>
+
             <!-- Top Opponent Clock Banner -->
             <div id="top-clock-banner" class="w-full max-w-[540px] flex items-center justify-between px-4 py-1.5 bg-[#1c1c21] border border-[#2a2a2e] rounded-t-xl">
               <div class="flex items-center gap-2">
-                <span class="text-xs font-bold text-zinc-300">Opponent (Black)</span>
+                <span class="text-xs font-bold text-zinc-300 font-sans">Opponent (Black)</span>
+                <button id="btn-why-move" onclick="window.app.explainOpponentMove()" class="hidden px-2 py-0.5 rounded bg-purple-500/20 hover:bg-purple-500/30 text-purple-300 hover:text-purple-200 border border-purple-500/30 font-extrabold text-[10px] transition-all cursor-pointer flex items-center gap-1" title="Get Grandmaster Analysis of the Opponent's Last Move">
+                  ❓ Why this move?
+                </button>
               </div>
               <div id="clock-black-display" class="font-mono text-base font-extrabold px-3 py-0.5 rounded bg-black/60 text-zinc-200 border border-zinc-700">
                 05:00
@@ -167,6 +220,9 @@
                 <button id="btn-new-game" title="New Game" class="px-2.5 py-1 text-xs font-bold rounded bg-blue-600/20 hover:bg-blue-600/30 text-blue-400 border border-blue-500/30 transition-colors cursor-pointer">
                   NEW
                 </button>
+                <button id="btn-sandbox" title="Explore 'What-If' Branches" class="px-2.5 py-1 text-xs font-bold rounded bg-amber-600/20 hover:bg-amber-600/30 text-amber-400 border border-amber-500/30 transition-colors cursor-pointer flex items-center gap-1">
+                  🧪 Sandbox
+                </button>
                 <button id="btn-expand" title="Fullscreen Board" class="p-1.5 hover:bg-zinc-800 rounded-lg text-zinc-400 hover:text-zinc-100 transition-colors cursor-pointer">
                   ⛶
                 </button>
@@ -175,7 +231,7 @@
           </section>
 
           <!-- RIGHT SIDEBAR: Eval, History & Captures (lg:col-span-3) -->
-          <aside class="lg:col-span-3 flex flex-col gap-4 w-full">
+          <aside class="lg:col-span-3 lg:sticky lg:top-24 self-start flex flex-col gap-4 w-full">
             <!-- Engine Eval Bar Card -->
             <div class="bg-[#16161a] border border-[#2a2a2e] rounded-xl p-4 flex flex-col gap-2 shadow-lg">
               <div class="flex justify-between items-center">
@@ -676,17 +732,26 @@
                 </select>
               </div>
 
-              v<!-- API Key Settings -->
-<div class="flex flex-col gap-1.5 mt-2 pt-2 border-t border-[#2a2a2e]">
-  <label class="text-xs uppercase font-bold text-zinc-400 tracking-wider">Coach AI (Gemini API)</label>
-  <div class="flex items-center gap-2">
-    <input type="password" id="setting-gemini-key" placeholder="Enter Gemini API key for deep coach explanations" 
-      class="bg-[#0d0d0f] text-zinc-200 border border-[#2a2a2e] rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500 w-full" />
-    <button id="btn-save-api-key" class="px-3 py-2 bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold rounded-lg transition-colors cursor-pointer whitespace-nowrap">Save</button>
-    <button id="btn-clear-api-key" class="px-3 py-2 bg-red-600/20 hover:bg-red-600/30 text-red-400 text-xs font-bold rounded-lg transition-colors cursor-pointer whitespace-nowrap border border-red-500/30">Clear</button>
-  </div>
-  <span id="api-key-status" class="text-[10px] text-zinc-400">Status: Not configured (using heuristic coach)</span>
-</div>
+              <!-- Coach Analysis Engine Mode -->
+              <div class="flex flex-col gap-1.5 mt-2 pt-2 border-t border-[#2a2a2e]">
+                <label for="setting-coach-mode" class="text-xs uppercase font-bold text-zinc-400 tracking-wider">Coach Analysis Mode</label>
+                <select id="setting-coach-mode" class="bg-[#0d0d0f] text-zinc-200 border border-[#2a2a2e] rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-cyan-500 cursor-pointer">
+                  <option value="heuristic" selected>🌳 Local Heuristic Engine (100% Free, Offline)</option>
+                  <option value="gemini">🤖 Gemini Cloud API (Requires Key)</option>
+                </select>
+              </div>
+
+              <!-- API Key Settings -->
+              <div id="api-key-container" class="flex flex-col gap-1.5 hidden">
+                <label class="text-xs uppercase font-bold text-zinc-400 tracking-wider">Gemini API Key</label>
+                <div class="flex items-center gap-2">
+                  <input type="password" id="setting-gemini-key" placeholder="Enter Gemini API key" 
+                    class="bg-[#0d0d0f] text-zinc-200 border border-[#2a2a2e] rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-blue-500 w-full" />
+                  <button id="btn-save-api-key" class="px-3 py-2 bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold rounded-lg transition-colors cursor-pointer whitespace-nowrap">Save</button>
+                  <button id="btn-clear-api-key" class="px-3 py-2 bg-red-600/20 hover:bg-red-600/30 text-red-400 text-xs font-bold rounded-lg transition-colors cursor-pointer whitespace-nowrap border border-red-500/30">Clear</button>
+                </div>
+                <span id="api-key-status" class="text-[10px] text-zinc-400">Status: Not configured (using heuristic coach)</span>
+              </div>
               
 
               <!-- UI Accent Theme -->

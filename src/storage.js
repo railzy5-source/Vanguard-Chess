@@ -90,7 +90,8 @@ export const Storage = {
       boardTheme: 'wood', // 'wood' | 'pink' | 'emerald' | 'blue' | 'slate' | 'coral' | 'cyber' | 'lavender'
       bgTheme: 'auto', // 'auto' | '#0d0d0f' | '#000000' | etc.
       uiTheme: 'blue', // 'blue' | 'pink' | 'emerald' | 'violet' | 'gold' | 'crimson' | 'cyan'
-      pieceStyle: 'cburnett' // 'cburnett'
+      pieceStyle: 'cburnett', // 'cburnett'
+      coachMode: 'heuristic' // 'heuristic' | 'gemini'
     };
     try {
       const data = localStorage.getItem(STORAGE_KEY_SETTINGS);

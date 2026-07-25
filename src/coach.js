@@ -133,21 +133,24 @@ export class CoachNaomi {
 
     this.container.innerHTML = `
       <div class="coach-card bg-[#16161a] border border-[#2a2a2e] rounded-xl overflow-hidden flex flex-col shadow-xl transition-all duration-300 hover:border-blue-500/30">
-        <div class="h-48 md:h-52 bg-gradient-to-t from-[#16161a] via-[#16161a]/40 to-blue-900/20 relative flex items-center justify-center overflow-hidden">
-          <img src="${coach.avatar}" alt="Coach ${coach.name}" class="coach-avatar w-full h-full object-cover opacity-90 transition-transform duration-500 hover:scale-105" referrerPolicy="no-referrer" />
-          <div class="absolute bottom-0 inset-x-0 p-3 bg-gradient-to-t from-[#16161a] via-[#16161a]/90 to-transparent">
-            <p id="coach-title-label" class="text-[10px] uppercase tracking-widest text-blue-400 font-bold">${coach.title}</p>
-            <div class="flex items-center justify-between">
-              <h2 id="coach-name-label" class="text-xl font-extrabold text-white tracking-wide">Coach ${coach.name}</h2>
-              <div class="flex items-center gap-1.5">
-                <button id="coach-tts-toggle-btn" class="text-[10px] px-2 py-0.5 rounded-full border border-zinc-700 bg-zinc-800 text-zinc-500 font-bold cursor-pointer transition-all">Voice OFF</button>
-                <span id="coach-emotion-badge" class="text-[11px] px-2.5 py-0.5 rounded-full bg-blue-500/10 text-blue-400 border border-blue-500/30 font-semibold shadow-sm">GM Insights</span>
-              </div>
+        <!-- Sleek and Compact Coach Profile Header -->
+        <div class="p-4 bg-[#1a1a20] border-b border-[#2a2a2e] flex items-center justify-between gap-3">
+          <div class="flex items-center gap-3">
+            <div class="relative w-12 h-12 rounded-full overflow-hidden border-2 border-blue-500/40 shadow-lg shrink-0">
+              <img src="${coach.avatar}" alt="Coach ${coach.name}" class="coach-avatar w-full h-full object-cover opacity-95 transition-transform duration-500 hover:scale-105" referrerPolicy="no-referrer" />
+            </div>
+            <div>
+              <p id="coach-title-label" class="text-[9px] uppercase tracking-wider text-blue-400 font-extrabold">${coach.title}</p>
+              <h2 id="coach-name-label" class="text-base font-black text-white tracking-wide">Coach ${coach.name}</h2>
             </div>
           </div>
+          <div class="flex flex-col items-end gap-1.5 shrink-0">
+            <span id="coach-emotion-badge" class="text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-blue-500/10 text-blue-400 border border-blue-500/30 shadow-sm">GM Insights</span>
+            <button id="coach-tts-toggle-btn" class="text-[9px] px-2 py-0.5 rounded-full border border-zinc-700 bg-zinc-800 text-zinc-400 hover:text-zinc-200 font-bold cursor-pointer transition-all">Voice OFF</button>
+          </div>
         </div>
-        <div class="p-4 relative min-h-[115px] bg-[#16161a]">
-          <div class="absolute -top-2 left-6 w-3.5 h-3.5 bg-[#16161a] border-t border-l border-[#2a2a2e] rotate-45"></div>
+        <!-- Speech Bubble Area -->
+        <div class="p-4 bg-[#16161a] relative min-h-[90px]">
           <div id="coach-bubble" class="text-xs md:text-sm text-zinc-200 leading-relaxed font-sans">
             Initializing Grandmaster analysis engine...
           </div>
@@ -186,7 +189,7 @@ export class CoachNaomi {
 
     if (this.emotionElement) {
       this.emotionElement.textContent = config.badge;
-      this.emotionElement.className = `text-xs px-2 py-0.5 rounded-md border ${config.style}`;
+      this.emotionElement.className = `text-[10px] px-2.5 py-0.5 rounded-full border ${config.style}`;
     }
 
     if (this.avatarElement) {
@@ -196,36 +199,110 @@ export class CoachNaomi {
     this.bubbleElement.style.opacity = '0.4';
     setTimeout(() => {
       if (breakdown) {
-        if (breakdown.rationale !== undefined && breakdown.rationale !== null) {
-          this.lastRationale = breakdown.rationale;
-        }
         if (breakdown.warning !== undefined && breakdown.warning !== null) {
           this.lastWarning = breakdown.warning;
         }
 
+        const begInsight = breakdown.beginnerInsight || breakdown.rationale;
+        const advInsight = breakdown.advancedInsight || (!breakdown.beginnerInsight ? breakdown.rationale : '');
+        const enemyPlan = breakdown.enemyPlan;
+        const warning = this.lastWarning;
+
+        // Determine initial tab to focus
+        let initialTab = 'beginner';
+        if (!begInsight && advInsight) initialTab = 'advanced';
+        else if (!begInsight && !advInsight && enemyPlan) initialTab = 'opponent';
+        else if (!begInsight && !advInsight && !enemyPlan && warning) initialTab = 'hazards';
+
+        this.activeTab = initialTab;
+
+        let tabsHtml = `<div class="flex flex-wrap gap-1 border-b border-[#2a2a2e] pb-1.5 mb-2 font-sans overflow-x-auto whitespace-nowrap scrollbar-none">`;
         let cardsHtml = '';
-        if (this.lastRationale && this.lastRationale.trim().length > 0) {
+
+        if (begInsight && begInsight.trim().length > 0) {
+          const isActive = initialTab === 'beginner';
+          tabsHtml += `
+            <button data-tab="beginner" onclick="window.app.coach.switchTab('beginner')" class="coach-tab-btn px-2.5 py-0.5 text-[10px] font-bold rounded transition-all cursor-pointer border ${
+              isActive ? 'bg-blue-500/10 text-blue-400 border-blue-500/20' : 'bg-[#252529] text-zinc-400 border-transparent hover:text-zinc-200'
+            }">
+              🐣 Beginner
+            </button>`;
           cardsHtml += `
-            <div id="coach-rationale-card" class="p-2 bg-blue-950/40 rounded border border-blue-800/50 text-xs">
-              <span class="font-bold text-blue-400">Strategic Rationale & Aim:</span> ${this.lastRationale}
-            </div>`;
-        }
-        if (breakdown.enemyPlan && breakdown.enemyPlan.trim().length > 0) {
-          cardsHtml += `
-            <div id="coach-enemyplan-card" class="p-2 bg-purple-950/40 rounded border border-purple-800/50 text-xs">
-              <span class="font-bold text-purple-400">Opponent Intention:</span> ${breakdown.enemyPlan}
-            </div>`;
-        }
-        if (this.lastWarning && this.lastWarning.trim().length > 0) {
-          cardsHtml += `
-            <div id="coach-warning-card" class="p-2 bg-amber-950/40 rounded border border-amber-800/50 text-xs">
-              <span class="font-bold text-amber-400">What to watch out for:</span> ${this.lastWarning}
+            <div data-tab="beginner" class="coach-tab-card p-2.5 bg-emerald-950/15 rounded-lg border border-emerald-500/15 text-xs transition-colors hover:border-emerald-500/25 ${isActive ? '' : 'hidden'}">
+              <div class="font-bold text-emerald-400 flex items-center gap-1.5 mb-1 text-[11px]">
+                <span>🐣</span> Beginner's Lens
+              </div>
+              <p class="text-zinc-300 leading-normal font-sans">${begInsight}</p>
             </div>`;
         }
 
+        if (advInsight && advInsight.trim().length > 0) {
+          const isActive = initialTab === 'advanced';
+          tabsHtml += `
+            <button data-tab="advanced" onclick="window.app.coach.switchTab('advanced')" class="coach-tab-btn px-2.5 py-0.5 text-[10px] font-bold rounded transition-all cursor-pointer border ${
+              isActive ? 'bg-blue-500/10 text-blue-400 border-blue-500/20' : 'bg-[#252529] text-zinc-400 border-transparent hover:text-zinc-200'
+            }">
+              🧠 GM Lens
+            </button>`;
+          cardsHtml += `
+            <div data-tab="advanced" class="coach-tab-card p-2.5 bg-blue-950/15 rounded-lg border border-blue-500/15 text-xs transition-colors hover:border-blue-500/25 ${isActive ? '' : 'hidden'}">
+              <div class="font-bold text-blue-400 flex items-center gap-1.5 mb-1 text-[11px]">
+                <span>🧠</span> Grandmaster's Lens
+              </div>
+              <p class="text-zinc-300 leading-normal font-sans">${advInsight}</p>
+            </div>`;
+        }
+
+        if (enemyPlan && enemyPlan.trim().length > 0) {
+          const isActive = initialTab === 'opponent';
+          tabsHtml += `
+            <button data-tab="opponent" onclick="window.app.coach.switchTab('opponent')" class="coach-tab-btn px-2.5 py-0.5 text-[10px] font-bold rounded transition-all cursor-pointer border ${
+              isActive ? 'bg-blue-500/10 text-blue-400 border-blue-500/20' : 'bg-[#252529] text-zinc-400 border-transparent hover:text-zinc-200'
+            }">
+              🔮 Opponent Plan
+            </button>`;
+          cardsHtml += `
+            <div data-tab="opponent" class="coach-tab-card p-2.5 bg-purple-950/15 rounded-lg border border-purple-500/15 text-xs transition-colors hover:border-purple-500/25 ${isActive ? '' : 'hidden'}">
+              <div class="font-bold text-purple-400 flex items-center gap-1.5 mb-1 text-[11px]">
+                <span>🔮</span> Opponent Intention
+              </div>
+              <p class="text-zinc-300 leading-normal font-sans">${enemyPlan}</p>
+            </div>`;
+        }
+
+        if (warning && warning.trim().length > 0) {
+          const isActive = initialTab === 'hazards';
+          tabsHtml += `
+            <button data-tab="hazards" onclick="window.app.coach.switchTab('hazards')" class="coach-tab-btn px-2.5 py-0.5 text-[10px] font-bold rounded transition-all cursor-pointer border ${
+              isActive ? 'bg-blue-500/10 text-blue-400 border-blue-500/20' : 'bg-[#252529] text-zinc-400 border-transparent hover:text-zinc-200'
+            }">
+              ⚠️ Hazards
+            </button>`;
+          cardsHtml += `
+            <div data-tab="hazards" class="coach-tab-card p-2.5 bg-amber-950/15 rounded-lg border border-amber-500/15 text-xs transition-colors hover:border-amber-500/25 ${isActive ? '' : 'hidden'}">
+              <div class="font-bold text-amber-400 flex items-center gap-1.5 mb-1 text-[11px]">
+                <span>⚠️</span> Hazards Checklist
+              </div>
+              <p class="text-zinc-300 leading-normal font-sans">${warning}</p>
+            </div>`;
+        }
+
+        tabsHtml += `</div>`;
+
+        // Render Refutation Simulator Button
+        let refutationBtnHtml = '';
+        if (emotion === 'smug' || emotion === 'concern') {
+          refutationBtnHtml = `
+            <button id="btn-simulate-refutation" onclick="window.app.startRefutationTraining()" class="mt-2 w-full py-2 px-3 bg-red-950/40 hover:bg-red-900/40 text-red-300 hover:text-red-200 border border-red-500/30 font-extrabold text-xs rounded-lg transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-sm">
+              <span>⚔️</span> Play Out Mistake (Refutation)
+            </button>`;
+        }
+
         this.bubbleElement.innerHTML = `
-          <p class="font-semibold text-white mb-2">${text}</p>
-          ${cardsHtml ? `<div class="flex flex-col gap-2 mt-2 pt-2 border-t border-[#2a2a2e]">${cardsHtml}</div>` : ''}
+          <p class="font-bold text-white text-xs mb-2 border-b border-[#2a2a2e] pb-1">${text}</p>
+          ${tabsHtml}
+          <div class="flex flex-col gap-1 mt-1">${cardsHtml}</div>
+          ${refutationBtnHtml}
         `;
       } else {
         this.lastRationale = '';
@@ -509,11 +586,7 @@ export class CoachNaomi {
 
       // Use LLM explanation if available and valid
       if (llmExplanation && llmExplanation.text && llmExplanation.text.trim().length > 0) {
-        this.speak(llmExplanation.text, this.getEmotionByClass(classification), {
-          rationale: llmExplanation.rationale || '',
-          enemyPlan: llmExplanation.enemyPlan || '',
-          warning: llmExplanation.warning || ''
-        }, true);
+        this.speak(llmExplanation.text, this.getEmotionByClass(classification), llmExplanation, true);
         return;
       }
 
@@ -570,73 +643,26 @@ export class CoachNaomi {
       return;
     }
 
-    // Opponent move
-    const classification = moveResult.classification || '';
+    // Opponent move: track threats and warnings silently, only speak if king in check or direct threat
     const san = moveResult.san || '';
-
-    // Use LLM for opponent move analysis if available
-    if (llmExplanation && llmExplanation.text && llmExplanation.text.trim().length > 0) {
-      this.speak(llmExplanation.text, this.getOpponentEmotionByClass(classification), {
-        rationale: llmExplanation.rationale || '',
-        enemyPlan: llmExplanation.enemyPlan || '',
-        warning: llmExplanation.warning || ''
-      }, false);
-      return;
-    }
-
-    // Fallback opponent response
-    const text = `Opponent played ${san}.`;
-    let enemyPlan = `Opponent is preparing to chip away at your center using flank pawn strikes or active piece pressure.`;
-    
-    if (moveResult.piece === 'n') {
-      enemyPlan = `Watch out! The Knight on ${san.replace(/[^a-h1-8]/g, '') || 'the board'} is eyeing potential fork coordinates and trying to establish an active outpost in your territory.`;
-    } else if (moveResult.piece === 'b') {
-      enemyPlan = `The Bishop is controlling a powerful diagonal, aiming at your pieces and scanning for potential tactical pins or long-range strikes.`;
-    } else if (moveResult.piece === 'r') {
-      enemyPlan = `The Rook is claiming an open or semi-open file, aiming to double up and prepare high-rank infiltration.`;
-    } else if (moveResult.piece === 'q') {
-      enemyPlan = `The heavy Queen has entered the action! She is coordinating threats, scanning for checks, and looking for tactical weak points in your camp.`;
-    } else if (moveResult.piece === 'p') {
-      enemyPlan = `Opponent is advancing pawns to gain space, open lines of attack, and restrict your piece development. Watch for possible pawn breaks.`;
-    } else if (moveResult.isCheck) {
-      enemyPlan = `The enemy King is directing a check! Look for potential fork, pin, or discovery attacks accompanying this check.`;
-    }
-
-    let warning = '';
     try {
       const facts = moveResult.facts || this.computePositionFacts(moveResult.game);
-      if (facts) {
-        if (facts.hangingCurrent && facts.hangingCurrent.length > 0) {
-          const h = facts.hangingCurrent[0];
-          warning = `Warning: Opponent's move puts your ${h.name} on ${h.square} under direct threat!`;
-        } else if (facts.hangingOpponent && facts.hangingOpponent.length > 0) {
-          const h = facts.hangingOpponent[0];
-          warning = `Tactical Opportunity: The opponent left their ${h.name} on ${h.square} undefended!`;
-        }
+      if (facts && facts.inCheck) {
+        this.speak(`Opponent played ${san} and put your King in check! Address the threat immediately.`, 'concern', {
+          rationale: null,
+          enemyPlan: `Opponent is attacking your King.`,
+          warning: `Your King is in check.`
+        }, true);
+      } else if (facts && facts.hangingCurrent && facts.hangingCurrent.length > 0) {
+        const h = facts.hangingCurrent[0];
+        this.lastWarning = `Opponent's move ${san} threatens your ${h.name} on ${h.square}!`;
+      } else {
+        this.lastWarning = `Opponent played ${san}. Keep your pieces coordinated and watch for tactical threats.`;
       }
     } catch (e) {
-      console.warn('Error getting facts for warning:', e);
+      console.warn('Error tracking opponent move:', e);
     }
-
-    if (!warning) {
-      if (classification === 'Blunder') {
-        warning = `Opponent just blundered with ${san}! Look for a way to capitalize immediately.`;
-      } else if (classification === 'Mistake') {
-        warning = `That's a loose move from the opponent - look for ways to press your advantage.`;
-      } else if (classification === 'Inaccuracy') {
-        warning = `A slightly imprecise move from the opponent - stay alert for small opportunities.`;
-      } else if (classification === 'Brilliant' || classification === 'Best Move' || classification === 'Excellent') {
-        warning = `That was a strong, precise move from the opponent - stay sharp and don't give anything back.`;
-      } else {
-        warning = `Be mindful of long-range lines of sight and make sure your king safety isn't compromised.`;
-      }
-    }
-
-    this.speak(text, this.getOpponentEmotionByClass(classification), { 
-      rationale: null, 
-      enemyPlan, 
-      warning 
-    }, false);
+    return;
   }
 
   /**
@@ -663,5 +689,35 @@ export class CoachNaomi {
    */
   reactToDeepDive() {
     this.speak("Welcome to Deep Dive review! Tap any candidate move in the Branch List to see a 10-ply continuation on the Branch Board!", 'tactical', null, true);
+  }
+
+  /**
+   * Handles interactive tab switching inside Coach card
+   */
+  switchTab(tabId) {
+    this.activeTab = tabId;
+    const container = this.container;
+    if (!container) return;
+
+    // Update Tab buttons
+    const buttons = container.querySelectorAll('.coach-tab-btn');
+    buttons.forEach(btn => {
+      const isTarget = btn.getAttribute('data-tab') === tabId;
+      if (isTarget) {
+        btn.className = 'coach-tab-btn px-2.5 py-0.5 text-[10px] font-bold rounded transition-all cursor-pointer border bg-blue-500/10 text-blue-400 border-blue-500/20';
+      } else {
+        btn.className = 'coach-tab-btn px-2.5 py-0.5 text-[10px] font-bold rounded transition-all cursor-pointer border bg-[#252529] text-zinc-400 border-transparent hover:text-zinc-200';
+      }
+    });
+
+    // Toggle Content cards
+    const cards = container.querySelectorAll('.coach-tab-card');
+    cards.forEach(card => {
+      if (card.getAttribute('data-tab') === tabId) {
+        card.classList.remove('hidden');
+      } else {
+        card.classList.add('hidden');
+      }
+    });
   }
 }

@@ -38,6 +38,19 @@ class VanguardChessApp {
     // Initialize LLM Coach
     this.llmCoach = new LLMCoach();
 
+    // Refutation Simulation Mode State
+    this.refutationMode = false;
+    this.refutationGameBackupFen = null;
+    this.refutationGameBackupHistory = [];
+    this.refutationGameBackupPly = 0;
+
+    // Sandbox Calculation Mode State
+    this.sandboxMode = false;
+    this.sandboxBackupFen = null;
+    this.sandboxBackupHistory = [];
+    this.sandboxBackupPly = 0;
+    this.sandboxMoves = [];
+
     // Centralized Game State
     this.state = {
       moveHistory: [],
@@ -172,6 +185,7 @@ class VanguardChessApp {
     this.updateMatchMetrics();
     this.updateCapturedPieces();
     this.updateOpeningDisplay();
+    this.updateThreatRadar(FactsEngine.analyze(this.game));
     
     // Safely render the eval graph after DOM is ready
     requestAnimationFrame(() => {
@@ -342,6 +356,8 @@ class VanguardChessApp {
     const selectPieceStyle = document.getElementById('setting-piece-style');
     const checkArrows = document.getElementById('setting-arrows');
     const inputChessElo = document.getElementById('setting-chess-elo');
+    const selectCoachMode = document.getElementById('setting-coach-mode');
+    const apiKeyContainer = document.getElementById('api-key-container');
 
     if (selectColor) selectColor.value = this.settings.playerColor || 'white';
     if (selectDiff) selectDiff.value = this.settings.difficulty || 'ELO';
@@ -351,6 +367,17 @@ class VanguardChessApp {
     if (selectCoach) selectCoach.value = this.settings.coachIdentity || 'vivienne';
     if (selectPieceStyle) selectPieceStyle.value = this.settings.pieceStyle || 'cburnett';
     if (checkArrows) checkArrows.checked = this.settings.showArrows !== false;
+
+    if (selectCoachMode) {
+      selectCoachMode.value = this.settings.coachMode || 'heuristic';
+      if (apiKeyContainer) {
+        if (selectCoachMode.value === 'gemini') {
+          apiKeyContainer.classList.remove('hidden');
+        } else {
+          apiKeyContainer.classList.add('hidden');
+        }
+      }
+    }
 
     if (inputChessElo) {
       const eloVal = this.settings.chessElo || 1500;
@@ -388,6 +415,7 @@ class VanguardChessApp {
     document.getElementById('btn-undo')?.addEventListener('click', () => this.handleUndo());
     document.getElementById('btn-resign')?.addEventListener('click', () => this.handleResign());
     document.getElementById('btn-new-game')?.addEventListener('click', () => this.resetGame());
+    document.getElementById('btn-sandbox')?.addEventListener('click', () => this.toggleSandboxMode());
     document.getElementById('btn-expand')?.addEventListener('click', () => this.toggleFullscreen());
 
     document.getElementById('dd-btn-first')?.addEventListener('click', () => this.scrubDeepDiveToPly(0));
@@ -584,6 +612,18 @@ class VanguardChessApp {
       Storage.saveSettings(this.settings);
     });
 
+    document.getElementById('setting-coach-mode')?.addEventListener('change', (e) => {
+      this.settings.coachMode = e.target.value;
+      Storage.saveSettings(this.settings);
+      this.renderSettingsUI();
+      
+      if (this.settings.coachMode === 'heuristic') {
+        this.coach.speak('Switching to local, 100% free heuristic coach! Zero API cost, instant chess analysis.', 'happy');
+      } else {
+        this.coach.speak('Switching to Gemini Cloud API mode. Remember to configure your API key below.', 'witty');
+      }
+    });
+
     document.getElementById('setting-piece-style')?.addEventListener('change', (e) => {
       this.applyPieceStyle(e.target.value);
       Storage.saveSettings(this.settings);
@@ -605,13 +645,13 @@ class VanguardChessApp {
       const key = input?.value?.trim();
       
       if (key && key.length > 10) {
-        this.llmCoach.setApiKey('deepseek', key);
+        this.llmCoach.setApiKey('gemini', key);
         if (status) {
-          status.textContent = '✅ Status: DeepSeek API configured and ready!';
+          status.textContent = '✅ Status: Gemini API configured and ready!';
           status.className = 'text-[10px] text-emerald-400';
         }
         input.value = '';
-        this.coach.speak('DeepSeek API key saved! I can now provide much deeper chess insights! 🎉', 'happy');
+        this.coach.speak('Gemini API key saved! I can now provide deep, real-time Grandmaster explanations! 🎉', 'happy');
       } else {
         if (status) {
           status.textContent = '⚠️ Please enter a valid API key';
@@ -632,13 +672,29 @@ class VanguardChessApp {
 
     const statusEl = document.getElementById('api-key-status');
     if (statusEl) {
-      if (this.llmCoach.isReady()) {
-        statusEl.textContent = '✅ Status: DeepSeek API configured and ready!';
-        statusEl.className = 'text-[10px] text-emerald-400';
-      } else {
-        statusEl.textContent = 'ℹ️ Status: Using DeepSeek free tier (heuristic fallback)';
-        statusEl.className = 'text-[10px] text-zinc-400';
-      }
+      fetch('/api/gemini/status')
+        .then(res => res.json())
+        .then(data => {
+          if (data.configured) {
+            statusEl.textContent = '✅ Status: Server-side Gemini active automatically!';
+            statusEl.className = 'text-[10px] text-emerald-400';
+          } else if (this.llmCoach && this.llmCoach.apiKey) {
+            statusEl.textContent = '✅ Status: Custom Gemini API key active!';
+            statusEl.className = 'text-[10px] text-emerald-400';
+          } else {
+            statusEl.textContent = 'ℹ️ Status: Using automatic heuristic coach';
+            statusEl.className = 'text-[10px] text-zinc-400';
+          }
+        })
+        .catch(() => {
+          if (this.llmCoach && this.llmCoach.apiKey) {
+            statusEl.textContent = '✅ Status: Custom Gemini API key active!';
+            statusEl.className = 'text-[10px] text-emerald-400';
+          } else {
+            statusEl.textContent = 'ℹ️ Status: Using automatic heuristic coach';
+            statusEl.className = 'text-[10px] text-zinc-400';
+          }
+        });
     }
   }
 
@@ -675,7 +731,92 @@ class VanguardChessApp {
   }
 
   async handlePlayerMove(move) {
+    if (this.sandboxMode) {
+      this.game.undo();
+      const playedMove = this.game.move({ from: move.from, to: move.to, promotion: move.promotion || 'q' });
+      if (!playedMove) {
+        this.gameBoard.updateBoard();
+        return;
+      }
+      this.gameBoard.renderBoard();
+      
+      this.sandboxMoves.push(playedMove.san);
+      
+      const movesLine = document.getElementById('sandbox-moves-line');
+      if (movesLine) {
+        movesLine.textContent = `Moves: ${this.sandboxMoves.join(' ')}`;
+      }
+      
+      const evalText = document.getElementById('sandbox-eval-text');
+      if (evalText) evalText.textContent = 'Evaluating...';
+      
+      try {
+        const result = await this.engine.analyzePosition(this.game.fen(), 3);
+        if (result && result.length > 0 && evalText) {
+          const topScore = result[0].score;
+          const scoreStr = (topScore / 100).toFixed(1);
+          evalText.textContent = topScore > 0 ? `+${scoreStr}` : scoreStr;
+        }
+      } catch (e) {
+        console.error('Error analyzing sandbox position:', e);
+      }
+      
+      const facts = FactsEngine.analyze(this.game);
+      this.updateThreatRadar(facts);
+      return;
+    }
+
     if (!this.gameActive) return;
+
+    if (this.refutationMode) {
+      const uci = move.from + move.to + (move.promotion || '');
+      this.game.undo();
+      const fenBefore = this.game.fen();
+      const playedMove = this.game.move({ from: move.from, to: move.to, promotion: move.promotion || 'q' });
+
+      if (!playedMove) {
+        this.gameBoard.updateBoard();
+        return;
+      }
+
+      this.gameBoard.renderBoard();
+      this.updateTurnIndicator('Evaluating...');
+
+      try {
+        const candidates = await this.engine.analyzePosition(fenBefore, 3);
+        if (candidates && candidates.length > 0) {
+          const bestUci = candidates[0].moveUci;
+          const topScore = candidates[0].score;
+          const playedCand = candidates.find(c => c.moveUci === uci);
+          const playedScore = playedCand ? playedCand.score : (topScore - 150);
+          const diff = Math.max(0, topScore - playedScore);
+
+          const facts = FactsEngine.analyze(this.game);
+          this.updateThreatRadar(facts);
+
+          if (diff < 50) {
+            this.coach.speak(`Excellent defense with ${playedMove.san}!`, 'happy', {
+              rationale: `You found a very precise defensive reply to hold the position! Perfect calculation.`,
+              enemyPlan: `Opponent's initial refutation threat has been neutralized or mitigated.`,
+              warning: `Keep staying solid.`
+            }, true);
+          } else {
+            this.coach.speak(`Ah, ${playedMove.san} is another mistake under pressure.`, 'smug', {
+              rationale: `The best defense was to play **${candidates[0].san}**, which would keep the position tenable.`,
+              enemyPlan: `Opponent continues to have a strong attack.`,
+              warning: `Study the refutation line to see where the defense cracked.`
+            }, true);
+          }
+        }
+      } catch (e) {
+        console.error('Refutation defense evaluation error:', e);
+      }
+
+      if (!this.game.isGameOver()) {
+        setTimeout(() => this.triggerRefutationAiMove(), 1500);
+      }
+      return;
+    }
 
     if (!this.clock.isRunning) {
       this.clock.startTimer('w');
@@ -786,6 +927,7 @@ class VanguardChessApp {
     };
 
     await this.coach.reactToMove(moveResult);
+    this.updateThreatRadar(facts);
 
     const isAiTurn = (this.playerColor === 'white' && this.game.turn() === 'b') ||
                      (this.playerColor === 'black' && this.game.turn() === 'w');
@@ -893,6 +1035,7 @@ class VanguardChessApp {
           };
 
           await this.coach.reactToMove(moveResult);
+          this.updateThreatRadar(facts);
 
           if (this.checkGameOver()) {
             this.clock.stopTimer();
@@ -1032,6 +1175,10 @@ class VanguardChessApp {
     this.highlightMoveTableRow(plyIndex);
     this.updateTimelineProgress();
     this.updateCapturedPieces();
+
+    // Update Threat Radar to match the scrubbed state
+    const facts = FactsEngine.analyze(tempGame);
+    this.updateThreatRadar(facts);
   }
 
   handleUndo() {
@@ -1065,6 +1212,9 @@ class VanguardChessApp {
     this.updateCapturedPieces();
     this.updateTimelineProgress();
     this.coach.reactToUndo();
+
+    const facts = FactsEngine.analyze(this.game);
+    this.updateThreatRadar(facts);
 
     if (this.settings.showArrows) {
       this.updateBestMoveArrows();
@@ -1103,6 +1253,9 @@ class VanguardChessApp {
     this.updateCapturedPieces();
     this.updateTimelineProgress();
     this.updateTurnIndicator();
+
+    const facts = FactsEngine.analyze(this.game);
+    this.updateThreatRadar(facts);
 
     this.coach.speak(`New game started! You play as ${this.playerColor}. Show me your finest moves! ✨`, 'flirty');
 
@@ -1188,7 +1341,7 @@ class VanguardChessApp {
     this.updateDeepDiveCoachReview(plyIndex);
   }
 
-  updateDeepDiveCoachReview(plyIndex) {
+  async updateDeepDiveCoachReview(plyIndex) {
     const container = document.getElementById('dd-coach-breakdown-content');
     const counterEl = document.getElementById('dd-coach-review-counter');
     if (!container) return;
@@ -1221,32 +1374,34 @@ class VanguardChessApp {
     const classification = moveItem.classification || 'Good';
     const badge = this.getClassificationBadge(classification);
     const san = moveItem.san;
-    const bestSan = moveItem.bestMoveSan;
     const isWhite = moveItem.color === 'w';
     const moveNum = Math.ceil(plyIndex / 2);
 
-    let whatYouShouldHaveDone = '';
-    if (classification === 'Blunder' || classification === 'Mistake' || classification === 'Inaccuracy') {
-      if (bestSan && bestSan !== san) {
-        whatYouShouldHaveDone = `Instead of playing <strong>${san}</strong>, you should have played <strong>${bestSan}</strong>. Playing <strong>${bestSan}</strong> avoids the evaluation loss and maintains much stronger control.`;
-      } else {
-        whatYouShouldHaveDone = `Playing <strong>${san}</strong> resulted in an evaluation drop (${classification.toLowerCase()}). You should have chosen a safer developing move or defended vulnerable squares.`;
-      }
-    } else if (bestSan && bestSan !== san) {
-      whatYouShouldHaveDone = `While <strong>${san}</strong> is playable, Stockfish suggests <strong>${bestSan}</strong> as slightly more accurate for central coordination.`;
-    } else {
-      whatYouShouldHaveDone = `Playing <strong>${san}</strong> was the absolute top Stockfish recommendation! You executed the most precise line available.`;
+    const tempGame = new Chess();
+    for (let i = 0; i < plyIndex; i++) {
+      tempGame.move(this.moveHistory[i].uci || this.moveHistory[i].san);
     }
 
-    let whatYouMissed = '';
-    if (classification === 'Blunder' || classification === 'Mistake') {
-      whatYouMissed = `This move overlooked tactical threats or gave away material control. Watch out for hanging pieces, enemy lines of sight, and make sure every piece is adequately defended before advancing.`;
-    } else if (classification === 'Inaccuracy') {
-      whatYouMissed = `This move was slightly slow. You missed the opportunity to increase active pressure or stake a stronger claim in the center.`;
-    } else if (classification === 'Brilliant' || classification === 'Best Move') {
-      whatYouMissed = `Fantastic calculation! You didn't miss a beat—this move maximizes your tactical potential and puts maximum pressure on the opponent.`;
-    } else {
-      whatYouMissed = `Solid positional awareness. Your pieces are developing naturally, maintaining harmonious coordination across the board.`;
+    let explanation = {
+      text: `Move ${san} played.`,
+      rationale: `Executing ${san} develops your pieces and controls critical squares.`,
+      enemyPlan: `Opponent will attempt to challenge central control and probe for weak points.`,
+      warning: `Keep pieces defended and stay alert for tactical pins.`
+    };
+
+    if (this.llmCoach) {
+      try {
+        explanation = await this.llmCoach.getDeepExplanation({
+          san: moveItem.san,
+          classification: moveItem.classification,
+          isBook: moveItem.isBook,
+          openingName: moveItem.openingName,
+          bestMoveSan: moveItem.bestMoveSan,
+          bestLineSan: moveItem.bestLineSan
+        }, tempGame, moveItem.facts);
+      } catch (e) {
+        console.warn('Error getting deep explanation for review:', e);
+      }
     }
 
     container.innerHTML = `
@@ -1268,13 +1423,36 @@ class VanguardChessApp {
             <h4 class="font-bold text-white text-[11px] uppercase tracking-wider">Coach Naomi's Grandmaster Analysis</h4>
           </div>
           
-          <div class="flex flex-col gap-2 text-xs text-zinc-300 leading-relaxed">
-            <p>
-              <strong class="text-blue-400">What you should have done:</strong> ${whatYouShouldHaveDone}
-            </p>
-            <p>
-              <strong class="text-cyan-400">What you missed:</strong> ${whatYouMissed}
-            </p>
+          <div class="flex flex-col gap-2.5 text-xs text-zinc-300 leading-relaxed">
+            <div class="p-2.5 bg-blue-950/30 rounded border border-blue-900/40">
+              <span class="font-bold text-blue-400 block mb-1.5 flex items-center gap-1">
+                <span>📘</span> Strategic Rationale & Aim:
+              </span>
+              <p class="text-zinc-200 font-medium">${explanation.text || ''}</p>
+              ${explanation.beginnerInsight ? `
+                <div class="mt-2 pt-2 border-t border-blue-900/20">
+                  <span class="text-[10px] font-bold text-emerald-400 uppercase tracking-wider block mb-0.5">🐣 Beginner's Lens:</span>
+                  <p class="text-zinc-400">${explanation.beginnerInsight}</p>
+                </div>
+              ` : ''}
+              ${explanation.advancedInsight ? `
+                <div class="mt-2 pt-2 border-t border-blue-900/20">
+                  <span class="text-[10px] font-bold text-cyan-400 uppercase tracking-wider block mb-0.5">🧠 Grandmaster's Lens:</span>
+                  <p class="text-zinc-400">${explanation.advancedInsight}</p>
+                </div>
+              ` : ''}
+              ${explanation.rationale && explanation.rationale !== explanation.text ? `
+                <p class="text-zinc-400 mt-2">${explanation.rationale}</p>
+              ` : ''}
+            </div>
+            <div class="p-2.5 bg-purple-950/30 rounded border border-purple-900/40">
+              <span class="font-bold text-purple-400 block mb-1">⚔️ Opponent Intention & Threats:</span>
+              ${explanation.enemyPlan || 'No immediate opponent threats or plans detected.'}
+            </div>
+            <div class="p-2.5 bg-amber-950/30 rounded border border-amber-900/40">
+              <span class="font-bold text-amber-400 block mb-1">⚠️ What to watch out for:</span>
+              ${explanation.warning || 'No critical hazards detected. Maintain active pieces.'}
+            </div>
           </div>
         </div>
       </div>
@@ -1617,12 +1795,23 @@ class VanguardChessApp {
   }
 
   updateTurnIndicator(textOverride) {
+    const btnWhyMove = document.getElementById('btn-why-move');
+    if (btnWhyMove) {
+      const opponentColor = this.playerColor === 'white' ? 'b' : 'w';
+      const hasOpponentMove = this.moveHistory.some(m => m.color === opponentColor);
+      if (hasOpponentMove && !this.sandboxMode && !this.refutationMode && this.gameActive) {
+        btnWhyMove.classList.remove('hidden');
+      } else {
+        btnWhyMove.classList.add('hidden');
+      }
+    }
+
     const badge = document.getElementById('turn-badge');
     if (!badge) return;
 
     if (textOverride) {
       badge.textContent = textOverride;
-      badge.className = 'text-xs font-semibold px-3 py-1 rounded-full bg-slate-800 text-slate-200 border border-slate-700';
+      badge.className = 'text-xs font-semibold px-3 py-1 rounded-full bg-[#1e1e24] text-amber-400 border border-amber-500/20';
       return;
     }
 
@@ -2080,13 +2269,13 @@ class VanguardChessApp {
             </div>
             <div class="flex flex-col gap-2">
               <div class="p-2 bg-blue-950/50 rounded border border-blue-800/50 text-xs">
-                <span class="font-bold text-blue-300">Why this is better:</span> ${comm.rationale}
+                <span class="font-bold text-blue-300">Why this is better:</span> ${comm.rationale || ''}
               </div>
               <div class="p-2 bg-purple-950/50 rounded border border-purple-800/50 text-xs">
-                <span class="font-bold text-purple-300">Opponent Intention:</span> ${comm.enemyPlan}
+                <span class="font-bold text-purple-300">Opponent Intention:</span> ${comm.enemyPlan || ''}
               </div>
               <div class="p-2 bg-amber-950/50 rounded border border-amber-800/50 text-xs">
-                <span class="font-bold text-amber-300">Tactical Warning:</span> ${comm.warning}
+                <span class="font-bold text-amber-300">Tactical Warning:</span> ${comm.warning || ''}
               </div>
             </div>
           `;
@@ -2336,6 +2525,364 @@ class VanguardChessApp {
         }
       }
     };
+  }
+
+  updateThreatRadar(facts) {
+    const listContainer = document.getElementById('threat-radar-list');
+    if (!listContainer) return;
+
+    if (!facts) {
+      listContainer.innerHTML = `<div class="text-zinc-500 italic text-center py-4">No threat analysis available for this position.</div>`;
+      return;
+    }
+
+    const currentTurn = this.game.turn(); // 'w' or 'b'
+    const playerColorChar = this.playerColor === 'white' ? 'w' : 'b';
+    const isPlayerTurn = currentTurn === playerColorChar;
+
+    // Filter hanging pieces for player and opponent
+    const playerHanging = facts.hangingPieces?.filter(h => h.color === playerColorChar) || [];
+    const opponentHanging = facts.hangingPieces?.filter(h => h.color !== playerColorChar) || [];
+
+    // Safety Index calculation (0 to 100)
+    let safetyScore = 100;
+    if (facts.inCheck) safetyScore -= 40;
+    safetyScore -= playerHanging.length * 15;
+    safetyScore -= (facts.forks?.length || 0) * 10;
+    safetyScore = Math.max(5, safetyScore);
+
+    let safetyColor = 'text-emerald-400';
+    let safetyBg = 'bg-emerald-500';
+    if (safetyScore < 50) {
+      safetyColor = 'text-red-400';
+      safetyBg = 'bg-red-500';
+    } else if (safetyScore < 85) {
+      safetyColor = 'text-amber-400';
+      safetyBg = 'bg-amber-500';
+    }
+
+    let radarHtml = `
+      <!-- Safety Bar -->
+      <div class="flex flex-col gap-1.5 bg-[#0d0d0f] p-2.5 rounded-lg border border-[#2a2a2e]">
+        <div class="flex items-center justify-between text-[11px] font-bold text-zinc-400 uppercase tracking-wider">
+          <span>King & Piece Security</span>
+          <span class="${safetyColor} font-mono">${safetyScore}%</span>
+        </div>
+        <div class="h-2 w-full bg-zinc-800 rounded-full overflow-hidden">
+          <div class="h-full ${safetyBg} transition-all duration-500" style="width: ${safetyScore}%"></div>
+        </div>
+      </div>
+    `;
+
+    // 1. Critical Threats (Checks, Forks, Pins, and Hanging Pieces)
+    let threatItems = [];
+
+    if (facts.inCheck) {
+      threatItems.push(`
+        <div class="flex items-start gap-2 p-2 rounded-lg bg-red-950/25 border border-red-500/20">
+          <span class="text-sm">⚠️</span>
+          <div>
+            <div class="font-extrabold text-red-400">King is in Check!</div>
+            <div class="text-[10px] text-zinc-400">You must legally address the check immediately. King safety is priority #1!</div>
+          </div>
+        </div>
+      `);
+    }
+
+    // Player Hanging pieces (Hanging Own Pieces)
+    if (playerHanging.length > 0) {
+      playerHanging.forEach(h => {
+        threatItems.push(`
+          <div class="flex items-start gap-2 p-2 rounded-lg bg-red-950/25 border border-red-500/20">
+            <span class="text-sm">🔴</span>
+            <div>
+              <div class="font-bold text-red-400">Hanging ${h.name} on ${h.square}</div>
+              <div class="text-[10px] text-zinc-400">Vulnerable piece! Defend it, move it, or trade it off immediately.</div>
+            </div>
+          </div>
+        `);
+      });
+    }
+
+    // Forks
+    if (facts.forks && facts.forks.length > 0) {
+      const playerForks = facts.forks.filter(f => f.attackerColor !== playerColorChar);
+      playerForks.forEach(f => {
+        const targetNames = f.targets.map(t => `${t.name} on ${t.square}`).join(' and ');
+        threatItems.push(`
+          <div class="flex items-start gap-2 p-2 rounded-lg bg-red-950/25 border border-red-500/20">
+            <span class="text-sm">⚔️</span>
+            <div>
+              <div class="font-bold text-red-400">Tactical Fork Active</div>
+              <div class="text-[10px] text-zinc-400">Enemy ${f.attackerName} on ${f.attackerSquare} attacks both ${targetNames}!</div>
+            </div>
+          </div>
+        `);
+      });
+    }
+
+    if (threatItems.length > 0) {
+      radarHtml += `
+        <div class="flex flex-col gap-1.5">
+          <div class="text-[10px] font-bold uppercase tracking-widest text-zinc-500">Critical Threats</div>
+          <div class="flex flex-col gap-2">${threatItems.join('')}</div>
+        </div>
+      `;
+    } else {
+      radarHtml += `
+        <div class="flex items-center gap-2 p-2.5 rounded-lg bg-emerald-950/15 border border-emerald-500/20 text-[11px] text-emerald-400 font-medium">
+          <span>✓</span> No immediate tactile hazards or hanging pieces. Position is secure!
+        </div>
+      `;
+    }
+
+    // 2. Tactical Opportunities (Opponent Hanging pieces)
+    if (opponentHanging.length > 0) {
+      let oppItems = opponentHanging.map(h => `
+        <div class="flex items-start gap-2 p-2 rounded-lg bg-emerald-950/25 border border-emerald-500/20">
+          <span class="text-xs text-emerald-400">🎯</span>
+          <div>
+            <div class="font-bold text-emerald-400">Hanging Enemy ${h.name} on ${h.square}</div>
+            <div class="text-[10px] text-zinc-400">This piece is undefended! Look for a tactic or free capture.</div>
+          </div>
+        </div>
+      `).join('');
+
+      radarHtml += `
+        <div class="flex flex-col gap-1.5 mt-2">
+          <div class="text-[10px] font-bold uppercase tracking-widest text-zinc-500">Tactical Targets</div>
+          <div class="flex flex-col gap-2">${oppItems}</div>
+        </div>
+      `;
+    }
+
+    // 3. Prophylaxis & Positional Guidance
+    let prophylaxisAdvice = '';
+    if (facts.centerControl) {
+      const whiteCtr = facts.centerControl.white || 0;
+      const blackCtr = facts.centerControl.black || 0;
+      const playerCtr = playerColorChar === 'w' ? whiteCtr : blackCtr;
+      const oppCtr = playerColorChar === 'w' ? blackCtr : whiteCtr;
+
+      if (playerCtr > oppCtr) {
+        prophylaxisAdvice = `You command the center (${playerCtr} vs ${oppCtr}). Maintain structural integrity and prepare flank breaks.`;
+      } else if (oppCtr > playerCtr) {
+        prophylaxisAdvice = `Opponent controls more center squares (${oppCtr} vs ${playerCtr}). Contest the center with pawn breaks or active minor pieces!`;
+      } else {
+        prophylaxisAdvice = `Symmetrical center control. Restrict the opponent's knight outposts and coordinate your heavy rooks on open files.`;
+      }
+    }
+
+    radarHtml += `
+      <!-- Educational Prophylaxis Block -->
+      <div class="bg-blue-950/20 border border-blue-500/10 p-2.5 rounded-lg mt-1 text-[11px] leading-relaxed">
+        <div class="font-extrabold text-blue-400 flex items-center gap-1 mb-1">
+          <span>🛡️</span> Positional Prophylaxis:
+        </div>
+        <p class="text-zinc-300">${prophylaxisAdvice}</p>
+      </div>
+    `;
+
+    listContainer.innerHTML = radarHtml;
+  }
+
+  startRefutationTraining() {
+    if (this.refutationMode) return;
+
+    this.refutationMode = true;
+    this.refutationGameBackupFen = this.game.fen();
+    this.refutationGameBackupHistory = JSON.parse(JSON.stringify(this.moveHistory));
+    this.refutationGameBackupPly = this.currentPlyIndex;
+
+    const banner = document.getElementById('refutation-banner');
+    if (banner) banner.classList.remove('hidden');
+
+    this.coach.speak("Entering Refutation Mode! Stockfish will now play the opponent's best response to punish your move. Try making moves to see if you can defend or discover why it fails!", 'surprised', null, true);
+
+    this.triggerRefutationAiMove();
+  }
+
+  async triggerRefutationAiMove() {
+    if (!this.gameActive || this.isAiThinking) return;
+
+    this.isAiThinking = true;
+    this.gameBoard.setInteractive(false);
+    this.updateTurnIndicator('Thinking (Refutation)...');
+
+    try {
+      const result = await this.engine.getBestMove(this.game.fen(), 'HARD', 2000);
+      const bestMoveUci = result.bestMove;
+
+      if (bestMoveUci) {
+        const from = bestMoveUci.substring(0, 2);
+        const to = bestMoveUci.substring(2, 4);
+        const promotion = bestMoveUci.length > 4 ? bestMoveUci.substring(4, 5) : undefined;
+
+        const moveRes = this.game.move({ from, to, promotion });
+        if (moveRes) {
+          this.gameBoard.setLastMove(from, to);
+          this.gameBoard.renderBoard();
+          this.updateTurnIndicator("Your Turn to Defend!");
+
+          const facts = FactsEngine.analyze(this.game);
+          this.updateThreatRadar(facts);
+
+          this.coach.speak(`The opponent plays ${moveRes.san}! This is the critical threat. How do you respond?`, 'concern', {
+            rationale: `This is the strongest refutation move. It exploits the loose squares or coordinate gaps left by your previous move.`,
+            enemyPlan: `Looking to infiltrate your position or capture key assets.`,
+            warning: `Take your time to calculate a defensive response.`
+          }, true);
+        }
+      }
+    } catch (e) {
+      console.error('Error in Refutation AI move:', e);
+    } finally {
+      this.isAiThinking = false;
+      this.gameBoard.setInteractive(true);
+    }
+  }
+
+  exitRefutationTraining() {
+    if (!this.refutationMode) return;
+
+    this.refutationMode = false;
+    this.game.load(this.refutationGameBackupFen);
+    this.moveHistory = this.refutationGameBackupHistory;
+    this.currentPlyIndex = this.refutationGameBackupPly;
+
+    const banner = document.getElementById('refutation-banner');
+    if (banner) banner.classList.add('hidden');
+
+    this.gameBoard.setChessGame(this.game);
+    this.gameBoard.setInteractive(true);
+    this.updateTurnIndicator();
+    this.updateMoveTable();
+    this.updateMatchMetrics();
+    this.updateCapturedPieces();
+
+    const facts = FactsEngine.analyze(this.game);
+    this.updateThreatRadar(facts);
+
+    this.coach.speak("Returned to live game position! Let's continue calculated play.", 'happy', null, true);
+  }
+
+  toggleSandboxMode() {
+    if (this.sandboxMode) {
+      this.exitSandboxMode();
+    } else {
+      if (this.refutationMode) {
+        this.exitRefutationTraining();
+      }
+      
+      this.sandboxMode = true;
+      this.sandboxBackupFen = this.game.fen();
+      this.sandboxBackupHistory = JSON.parse(JSON.stringify(this.moveHistory));
+      this.sandboxBackupPly = this.currentPlyIndex;
+      this.sandboxMoves = [];
+
+      const banner = document.getElementById('sandbox-banner');
+      if (banner) banner.classList.remove('hidden');
+
+      const movesLine = document.getElementById('sandbox-moves-line');
+      if (movesLine) {
+        movesLine.textContent = "Moves: None";
+      }
+
+      this.gameBoard.setChessGame(this.game);
+      this.gameBoard.setInteractive(true);
+      this.updateTurnIndicator('SANDBOX ACTIVE');
+
+      const evalText = document.getElementById('sandbox-eval-text');
+      if (evalText) evalText.textContent = '0.0';
+
+      this.coach.speak("Entering 'What If' Calculation Sandbox! Play out alternative moves for both sides freely to visualize variants. Your original game remains perfectly safe!", 'happy', null, true);
+    }
+  }
+
+  exitSandboxMode() {
+    if (!this.sandboxMode) return;
+
+    this.sandboxMode = false;
+    this.game.load(this.sandboxBackupFen);
+    this.moveHistory = this.sandboxBackupHistory;
+    this.currentPlyIndex = this.sandboxBackupPly;
+
+    const banner = document.getElementById('sandbox-banner');
+    if (banner) banner.classList.add('hidden');
+
+    this.gameBoard.setChessGame(this.game);
+    this.gameBoard.setInteractive(true);
+    this.updateTurnIndicator();
+    this.updateMoveTable();
+    this.updateMatchMetrics();
+    this.updateCapturedPieces();
+
+    const facts = FactsEngine.analyze(this.game);
+    this.updateThreatRadar(facts);
+
+    this.coach.speak("Exited Sandbox! We are back in the live game position.", 'happy', null, true);
+  }
+
+  async explainOpponentMove() {
+    if (this.moveHistory.length === 0) return;
+    
+    const playerIsWhite = this.playerColor === 'white';
+    const opponentColor = playerIsWhite ? 'b' : 'w';
+    
+    let lastOppMove = null;
+    let plyIndex = -1;
+    for (let i = this.moveHistory.length - 1; i >= 0; i--) {
+      if (this.moveHistory[i].color === opponentColor) {
+        lastOppMove = this.moveHistory[i];
+        plyIndex = i + 1;
+        break;
+      }
+    }
+    
+    if (!lastOppMove) {
+      this.coach.speak("The opponent hasn't made a move yet for me to analyze!", 'concern', null, true);
+      return;
+    }
+
+    this.coach.speak(`Analyzing the opponent's move ${lastOppMove.san}... Let's see what they are aiming for!`, 'happy', null, true);
+
+    try {
+      const tempGame = new Chess();
+      for (let i = 0; i < plyIndex - 1; i++) {
+        tempGame.move(this.moveHistory[i].uci || this.moveHistory[i].san);
+      }
+      
+      const fenBefore = tempGame.fen();
+      tempGame.move(lastOppMove.uci || lastOppMove.san);
+      const fenAfter = tempGame.fen();
+      
+      const facts = FactsEngine.analyze(tempGame);
+      
+      let explanation = {
+        text: `Opponent played ${lastOppMove.san}.`,
+        beginnerInsight: `The opponent moved their piece to ${lastOppMove.san}. This attempts to claim space or put pressure on your position. Keep scanning your pieces to ensure they are defended.`,
+        advancedInsight: `With ${lastOppMove.san}, the opponent is reorganizing their coordinate structures or contesting key diagonals. Prophylaxis may be required to maintain your spatial control.`,
+        enemyPlan: `They are aiming to build pressure or create counterplay on the board.`,
+        warning: `Watch out for any loose pieces in your camp.`
+      };
+
+      if (this.llmCoach) {
+        explanation = await this.llmCoach.getDeepExplanation({
+          san: lastOppMove.san,
+          classification: 'good',
+          isBook: false,
+          bestMoveSan: '',
+          bestLineSan: ''
+        }, tempGame, facts);
+        
+        explanation.text = `The opponent played ${lastOppMove.san}. Here is their strategic idea:`;
+      }
+      
+      this.coach.speak(`Here is my analysis of ${lastOppMove.san}!`, 'concern', explanation, true);
+    } catch (e) {
+      console.error('Error explaining opponent move:', e);
+      this.coach.speak(`They played ${lastOppMove.san}. Make sure your pieces are defended and search for a solid reply!`, 'concern', null, true);
+    }
   }
 }
 
