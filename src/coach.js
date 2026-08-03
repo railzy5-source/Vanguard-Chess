@@ -464,15 +464,16 @@ export class CoachNaomi {
   }
 
   getEmotionByClass(classification) {
+    // Errors use "concern" (supportive teaching), never "smug" — smug feels mocking and harms learning trust.
     switch (classification) {
       case 'Brilliant': return 'surprised';
       case 'Best Move': return 'happy';
       case 'Excellent': return 'happy';
       case 'Book': return 'supportive';
       case 'Good': return 'supportive';
-      case 'Inaccuracy': return 'smug';
-      case 'Mistake': return 'smug';
-      case 'Blunder': return 'smug';
+      case 'Inaccuracy': return 'concern';
+      case 'Mistake': return 'concern';
+      case 'Blunder': return 'concern';
       default: return 'tactical';
     }
   }
@@ -590,54 +591,65 @@ export class CoachNaomi {
         return;
       }
 
-      // Fallback: heuristic responses
+      // Fallback: short heuristic — motif first, then best move (capped length)
       const bestMoveSan = moveResult.bestMoveSan || '';
+      const facts = moveResult.facts || this.computePositionFacts(moveResult.game);
       let text = '';
       let rationale = '';
-      let enemyPlan = moveResult.enemyPlan || `Opponent will look to challenge your piece structure and find active tactical counterplay.`;
-      let warning = moveResult.warning || `Be mindful of long-range lines of sight and make sure your king safety isn't compromised.`;
+      let enemyPlan = '';
+      let warning = '';
+
+      // Motif from facts (highest teaching value)
+      if (facts?.inCheck) {
+        warning = 'King in check — only capture, block, or king-move resolves it.';
+      } else if (facts?.hangingCurrent?.length) {
+        const h = facts.hangingCurrent[0];
+        warning = `Hanging: ${h.name} on ${h.square}. Defend, move, or trade.`;
+      } else if (facts?.forks?.length) {
+        const f = facts.forks[0];
+        warning = `Fork risk: ${f.attackerName || 'piece'} on ${f.attackerSquare || '?'}.`;
+      }
+      if (facts?.hangingOpponent?.length) {
+        const h = facts.hangingOpponent[0];
+        enemyPlan = `Loose ${h.name} on ${h.square} may be capturable.`;
+      }
 
       if (classification === 'Brilliant') {
-        text = `Brilliant finding ${san}! That's a master-level tactical stroke!`;
-        rationale = `Perfect choice! This move is a brilliant, master-level tactical stroke. It is the absolute highest quality choice, unleashing immense pressure and seizing direct control over the board.`;
+        text = `Brilliant — ${san}!`;
+        rationale = 'Tactical shot that works: material or attack justifies the idea.';
       } else if (classification === 'Best Move') {
-        text = `Excellent move! ${san} is the top Stockfish recommendation.`;
-        rationale = `Perfect! You played the absolute best move in this position, maintaining optimal board structure, space control, and keeping the initiative fully in your hands.`;
+        text = `Best move: ${san}.`;
+        rationale = 'Top engine choice — keep this level of calculation.';
       } else if (classification === 'Excellent') {
-        text = `Excellent placement with ${san}!`;
-        rationale = `This is an excellent, very high-quality move! It coordinates your forces, improves active piece placement, and maintains your tactical edge over the opponent.`;
+        text = `Excellent: ${san}.`;
+        rationale = 'Strong placement and coordination.';
       } else if (classification === 'Good') {
-        text = `A solid choice with ${san}.`;
-        if (bestMoveSan && bestMoveSan !== san) {
-          rationale = `This is a good, sound move. However, playing **${bestMoveSan}** would have been better because it takes more active control over the center, coordinates your pieces better, or creates a direct threat.`;
-        } else {
-          rationale = `This is a good, solid move that develops your position and keeps the game balanced.`;
-        }
+        text = `Solid: ${san}.`;
+        rationale = bestMoveSan && bestMoveSan !== san
+          ? `Playable. Engine prefers ${bestMoveSan} for more activity or a cleaner threat.`
+          : 'Keeps the balance.';
       } else if (classification === 'Inaccuracy') {
-        text = `Inaccuracy detected on ${san}.`;
-        if (bestMoveSan && bestMoveSan !== san) {
-          rationale = `While playable, ${san} is slightly slow. Playing **${bestMoveSan}** instead would have been much better because it actively coordinates your forces and maintains higher tactical pressure on the opponent.`;
-        } else {
-          rationale = `This move is slightly slow and lets go of some pressure. Look to play more active minor piece developments in future turns to keep control.`;
-        }
+        text = `Inaccuracy: ${san}.`;
+        rationale = bestMoveSan && bestMoveSan !== san
+          ? `Slightly slow. Prefer ${bestMoveSan}.`
+          : 'Look for a developing move or a concrete threat.';
       } else if (classification === 'Mistake') {
-        text = `A mistake with ${san}.`;
-        if (bestMoveSan && bestMoveSan !== san) {
-          rationale = `This move lets go of too much control and gives the opponent immediate counterplay. Playing **${bestMoveSan}** instead would have been much better to keep your pieces defended and prevent immediate threats.`;
-        } else {
-          rationale = `This move gives away your initiative and creates weaknesses. Try to keep your pieces well-coordinated and watch for tactical lines of sight before advancing.`;
-        }
+        text = `Mistake: ${san}.`;
+        rationale = bestMoveSan && bestMoveSan !== san
+          ? `Concedes initiative. Better: ${bestMoveSan}.`
+          : 'Re-check opponent threats before expanding.';
       } else if (classification === 'Blunder') {
-        text = `Oh no, ${san} is a blunder!`;
-        if (bestMoveSan && bestMoveSan !== san) {
-          rationale = `This is a severe blunder that compromises your position or drops key material! You should have played **${bestMoveSan}** instead, because it guards critical squares, defends against immediate tactical threats, and keeps your position secure.`;
-        } else {
-          rationale = `This is a severe blunder that compromises your position or drops key material. Take a breath, secure your defenses, and learn from this line!`;
-        }
+        text = `Blunder: ${san}.`;
+        rationale = bestMoveSan && bestMoveSan !== san
+          ? `Severe. Required was ${bestMoveSan}.`
+          : 'Check every capture and check before moving.';
       } else {
-        text = `You played ${san}.`;
-        rationale = `This is a decent move. Playing ${bestMoveSan ? `**${bestMoveSan}**` : 'a more central line'} would have been optimal to maximize your active potential.`;
+        text = `Played ${san}.`;
+        rationale = bestMoveSan ? `Engine alternative: ${bestMoveSan}.` : 'Stay coordinated.';
       }
+
+      if (!enemyPlan) enemyPlan = 'Expect active counterplay on the open lines.';
+      if (!warning) warning = 'Keep pieces defended and the king safe.';
 
       this.speak(text, this.getEmotionByClass(classification), { rationale, enemyPlan, warning }, true);
       return;

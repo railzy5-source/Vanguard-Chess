@@ -13,6 +13,11 @@ import { OPENINGS_DATABASE, OpeningExplorer } from './openingBook.js';
 import { MoveClassifier } from './classifier.js';
 import { FactsEngine } from './factsEngine.js';
 import { LLMCoach } from './llmCoach.js';
+import {
+  parsePgnToHistory,
+  classifyMoveHistory,
+  isMaterialSacrifice
+} from './moveAnalysis.js';
 
 function getPieceSvg(pieceKey, style = 'cburnett') {
   const symbols = {
@@ -50,6 +55,11 @@ class VanguardChessApp {
     this.sandboxBackupHistory = [];
     this.sandboxBackupPly = 0;
     this.sandboxMoves = [];
+
+    // Lesson practice (play the better move) + daily puzzles
+    this.lessonPracticeMode = false;
+    this.lessonPractice = null; // { fenBefore, bestUci, bestMoveSan, backupFen, ... }
+    this.activePuzzle = null;
 
     // Centralized Game State
     this.state = {
@@ -638,6 +648,54 @@ class VanguardChessApp {
 
     document.getElementById('btn-save-game')?.addEventListener('click', () => this.handleSaveGame());
 
+    // PGN import
+    document.getElementById('btn-import-pgn')?.addEventListener('click', () => this.importPgn());
+    document.getElementById('btn-clear-pgn')?.addEventListener('click', () => {
+      const ta = document.getElementById('pgn-import-textarea');
+      const st = document.getElementById('pgn-import-status');
+      if (ta) ta.value = '';
+      if (st) st.textContent = '';
+    });
+
+    // Mistake puzzle bank
+    document.getElementById('btn-start-puzzle')?.addEventListener('click', () => this.startDuePuzzle());
+    document.getElementById('btn-clear-puzzles')?.addEventListener('click', async () => {
+      const { PuzzleBank } = await import('./puzzleBank.js');
+      PuzzleBank.clear();
+      this.refreshPuzzleDueBadge();
+      this.coach.speak('Puzzle bank cleared.', 'normal', null, true);
+    });
+    this.refreshPuzzleDueBadge();
+
+    // Opening trap trainer
+    this.initTrapTrainerUI();
+    document.getElementById('btn-start-trap')?.addEventListener('click', () => {
+      const sel = document.getElementById('trap-select');
+      if (sel?.value) this.startTrapDrill(sel.value);
+    });
+    document.getElementById('btn-random-trap')?.addEventListener('click', async () => {
+      const { OPENING_TRAPS } = await import('./traps.js');
+      const t = OPENING_TRAPS[Math.floor(Math.random() * OPENING_TRAPS.length)];
+      const sel = document.getElementById('trap-select');
+      if (sel) sel.value = t.id;
+      this.updateTrapPreview();
+      this.startTrapDrill(t.id);
+    });
+    document.getElementById('trap-select')?.addEventListener('change', () => this.updateTrapPreview());
+
+    // Deep Dive mobile collapsible panels
+    document.querySelectorAll('.dd-mobile-toggle').forEach(btn => {
+      btn.addEventListener('click', () => {
+        if (window.matchMedia('(min-width: 1024px)').matches) return;
+        const panelId = btn.dataset.ddPanel;
+        const panel = panelId ? document.getElementById(panelId) : null;
+        if (!panel) return;
+        const collapsed = panel.classList.toggle('dd-collapsed');
+        btn.classList.toggle('dd-open', !collapsed);
+      });
+    });
+    // Start with branch/coach/tree expanded on first open; user can collapse
+
     // API Key Settings
     document.getElementById('btn-save-api-key')?.addEventListener('click', () => {
       const input = document.getElementById('setting-gemini-key');
@@ -731,6 +789,17 @@ class VanguardChessApp {
   }
 
   async handlePlayerMove(move) {
+    // Lesson / daily puzzle: intercept before normal game logic
+    if (this.lessonPracticeMode && typeof this._lessonPracticeHandler === 'function') {
+      try {
+        // Board may have already applied the move via chessground+chess.js — ensure SAN exists
+        await this._lessonPracticeHandler(move);
+      } catch (e) {
+        console.warn('Lesson practice handler error:', e);
+      }
+      return;
+    }
+
     if (this.sandboxMode) {
       this.game.undo();
       const playedMove = this.game.move({ from: move.from, to: move.to, promotion: move.promotion || 'q' });
@@ -787,8 +856,14 @@ class VanguardChessApp {
         if (candidates && candidates.length > 0) {
           const bestUci = candidates[0].moveUci;
           const topScore = candidates[0].score;
-          const playedCand = candidates.find(c => c.moveUci === uci);
-          const playedScore = playedCand ? playedCand.score : (topScore - 150);
+          const playedCand = candidates.find(c => c.moveUci === uci || c.moveUci === uci.slice(0, 4));
+          let playedScore;
+          if (playedCand) {
+            playedScore = playedCand.score;
+          } else {
+            const afterCands = await this.engine.analyzePosition(this.game.fen(), 1);
+            playedScore = (afterCands && afterCands.length > 0) ? -(afterCands[0].score || 0) : (topScore - 40);
+          }
           const diff = Math.max(0, topScore - playedScore);
 
           const facts = FactsEngine.analyze(this.game);
@@ -801,8 +876,8 @@ class VanguardChessApp {
               warning: `Keep staying solid.`
             }, true);
           } else {
-            this.coach.speak(`Ah, ${playedMove.san} is another mistake under pressure.`, 'smug', {
-              rationale: `The best defense was to play **${candidates[0].san}**, which would keep the position tenable.`,
+            this.coach.speak(`Ah, ${playedMove.san} is still under pressure.`, 'concern', {
+              rationale: `The best defense was to play **${candidates[0].san || bestUci}**, which would keep the position more tenable.`,
               enemyPlan: `Opponent continues to have a strong attack.`,
               warning: `Study the refutation line to see where the defense cracked.`
             }, true);
@@ -831,41 +906,56 @@ class VanguardChessApp {
 
     let classification = 'Good';
     let bestMoveSan = '';
+    let bestUciStored = '';
     let playedScore = 0;
     let scoreFromWhite = 0;
 
-    const sanHistory = this.moveHistory.map(m => m.san);
     const bookCheck = this.isBookMove(move.san);
     let isBookMove = false;
     let matchedOpeningName = '';
-    let openingKeyIdeas = [];
 
     if (bookCheck.isBook) {
       isBookMove = true;
       matchedOpeningName = bookCheck.openingName;
-      openingKeyIdeas = bookCheck.keyIdeas || [];
     }
 
     try {
       const candidates = await this.engine.analyzePosition(fenBefore, 3);
       if (candidates && candidates.length > 0) {
         const bestUci = candidates[0].moveUci;
-        bestMoveSan = candidates[0].san;
+        bestUciStored = bestUci || '';
+        bestMoveSan = candidates[0].san || candidates[0].moveUci;
         const topScore = candidates[0].score;
 
-        const playedCand = candidates.find(c => c.moveUci === uci);
-        playedScore = playedCand ? playedCand.score : (topScore - 150);
+        const playedCand = candidates.find(c => c.moveUci === uci || c.moveUci === uci.slice(0, 4));
+        if (playedCand) {
+          playedScore = playedCand.score;
+        } else {
+          const fenAfter = this.game.fen();
+          const afterCands = await this.engine.analyzePosition(fenAfter, 1);
+          if (afterCands && afterCands.length > 0) {
+            playedScore = -(afterCands[0].score || 0);
+          } else {
+            playedScore = topScore - 40;
+          }
+        }
+
         scoreFromWhite = move.color === 'w' ? playedScore : -playedScore;
         const diff = Math.max(0, topScore - playedScore);
+
+        const playerElo = this.settings.chessElo ||
+          (this.settings.difficulty === 'Beginner' ? 1000 :
+           this.settings.difficulty === 'Master' ? 2200 : 1500);
 
         const result = MoveClassifier.classifyMove({
           playedUci: uci,
           bestUci: bestUci,
           evalBefore: topScore,
           evalAfter: playedScore,
-          isSacrifice: move.captured !== undefined && move.piece !== 'p' && move.captured !== 'p',
+          isSacrifice: isMaterialSacrifice(move),
           isBook: isBookMove,
-          openingName: matchedOpeningName
+          openingName: matchedOpeningName,
+          playerElo
         });
 
         classification = result.classification;
@@ -884,13 +974,16 @@ class VanguardChessApp {
 
     this.moveHistory.push({
       fen: this.game.fen(),
+      fenBefore,
       san: move.san,
       uci: uci,
       from: move.from,
       to: move.to,
+      promotion: move.promotion || undefined,
       color: move.color,
       classification: classification,
       bestMoveSan: bestMoveSan,
+      bestUci: bestUciStored,
       score: playedScore,
       scoreFromWhite: scoreFromWhite,
       isBook: isBookMove,
@@ -932,10 +1025,54 @@ class VanguardChessApp {
     const isAiTurn = (this.playerColor === 'white' && this.game.turn() === 'b') ||
                      (this.playerColor === 'black' && this.game.turn() === 'w');
 
-    if (isAiTurn) {
-      setTimeout(() => this.triggerAiMove(), 1800);
-    } else if (this.settings.showArrows) {
-      this.updateBestMoveArrows();
+    const needsLesson = !isBookMove && ['Mistake', 'Blunder', 'Inaccuracy'].includes(classification);
+
+    const resumeAi = () => {
+      if (isAiTurn && this.gameActive && !this.lessonPracticeMode) {
+        setTimeout(() => this.triggerAiMove(), 600);
+      } else if (this.settings.showArrows) {
+        this.updateBestMoveArrows();
+      }
+    };
+
+    if (needsLesson && bestMoveSan) {
+      const { showLessonCard, derivePrinciple } = await import('./lessonCard.js');
+      const { PuzzleBank } = await import('./puzzleBank.js');
+      // Auto-bank blunders for spaced repetition
+      if (classification === 'Blunder' && bestUciStored) {
+        PuzzleBank.add({
+          fen: fenBefore,
+          bestUci: bestUciStored,
+          bestMoveSan,
+          playedSan: move.san,
+          classification,
+          principle: derivePrinciple({ classification, san: move.san, bestMoveSan, facts }),
+          orientation: this.playerColor
+        });
+        this.refreshPuzzleDueBadge();
+      }
+      showLessonCard({
+        fenBefore,
+        playedSan: move.san,
+        bestMoveSan,
+        bestUci: bestUciStored,
+        classification,
+        facts,
+        orientation: this.playerColor,
+        onContinue: resumeAi,
+        onPractice: (p) => this.startLessonPractice(p),
+        onSavePuzzle: (p) => {
+          PuzzleBank.add(p);
+          this.refreshPuzzleDueBadge();
+        }
+      });
+      // AI waits until student continues or finishes practice
+    } else {
+      if (isAiTurn) {
+        setTimeout(() => this.triggerAiMove(), 1800);
+      } else if (this.settings.showArrows) {
+        this.updateBestMoveArrows();
+      }
     }
   }
 
@@ -952,16 +1089,9 @@ class VanguardChessApp {
 
     try {
       const result = await this.engine.getBestMove(this.game.fen(), this.settings.difficulty, this.settings.chessElo || 1500);
+      // Strength limiting is handled entirely by Stockfish UCI_LimitStrength / UCI_Elo / Skill Level.
+      // Random-move lottery removed — it produced non-human positions with zero teaching value.
       let bestMoveUci = result.bestMove;
-
-      if (result.blunderChance > 0 && Math.random() < result.blunderChance) {
-        const legalMoves = this.game.moves({ verbose: true });
-        if (legalMoves.length > 0) {
-          const randomMove = legalMoves[Math.floor(Math.random() * legalMoves.length)];
-          bestMoveUci = randomMove.from + randomMove.to + (randomMove.promotion || '');
-          console.log(`🤖 Engine blundered! Played random move: ${bestMoveUci}`);
-        }
-      }
 
       if (bestMoveUci && this.gameActive) {
         const from = bestMoveUci.substring(0, 2);
@@ -976,10 +1106,11 @@ class VanguardChessApp {
           
           if (result.multiPV && result.multiPV.length > 0) {
             const bestAiMove = result.multiPV[0];
-            bestAiMoveSan = bestAiMove.san;
+            bestAiMoveSan = bestAiMove.san || bestAiMove.moveUci;
             const playedAiMove = result.multiPV.find(m => m.moveUci === bestMoveUci);
             
-            aiScore = playedAiMove ? playedAiMove.score : (bestAiMove.score - 150);
+            // Prefer real MultiPV score; if missing, use top score (move was engine choice) rather than inventing -150
+            aiScore = playedAiMove ? playedAiMove.score : bestAiMove.score;
             const topScore = bestAiMove.score;
 
             const classRes = MoveClassifier.classifyMove({
@@ -987,7 +1118,7 @@ class VanguardChessApp {
               bestUci: bestAiMove.moveUci,
               evalBefore: topScore,
               evalAfter: aiScore,
-              isSacrifice: moveRes.captured !== undefined && moveRes.piece !== 'p' && moveRes.captured !== 'p'
+              isSacrifice: isMaterialSacrifice(moveRes)
             });
 
             aiClassification = classRes.classification;
@@ -1003,6 +1134,7 @@ class VanguardChessApp {
             uci: bestMoveUci,
             from: from,
             to: to,
+            promotion: promotion || undefined,
             color: moveRes.color,
             score: aiScore,
             scoreFromWhite: scoreFromWhite,
@@ -1087,23 +1219,105 @@ class VanguardChessApp {
     const existing = document.getElementById('game-over-modal');
     if (existing) existing.remove();
 
+    // Build a simple post-game accuracy report from player moves
+    const playerColorChar = this.playerColor === 'white' ? 'w' : 'b';
+    const playerMoves = this.moveHistory.filter(m => m.color === playerColorChar);
+    const avgAcc = this.playerAccuracyScores.length > 0
+      ? Math.round(this.playerAccuracyScores.reduce((a, b) => a + b, 0) / this.playerAccuracyScores.length)
+      : null;
+
+    const classCounts = { Brilliant: 0, 'Best Move': 0, Excellent: 0, Good: 0, Book: 0, Inaccuracy: 0, Mistake: 0, Blunder: 0 };
+    playerMoves.forEach(m => {
+      const c = m.classification || 'Good';
+      if (classCounts[c] !== undefined) classCounts[c]++;
+      else classCounts.Good++;
+    });
+
+    // Rank worst moves by classification severity
+    const severity = { Blunder: 4, Mistake: 3, Inaccuracy: 2 };
+    const worst = playerMoves
+      .filter(m => severity[m.classification])
+      .sort((a, b) => (severity[b.classification] || 0) - (severity[a.classification] || 0))
+      .slice(0, 3);
+    const best = playerMoves
+      .filter(m => ['Brilliant', 'Best Move', 'Excellent'].includes(m.classification))
+      .slice(0, 3);
+
+    const openingLabel = document.getElementById('live-opening-label')?.textContent || 'Custom game';
+
     const overlay = document.createElement('div');
     overlay.id = 'game-over-modal';
     overlay.className = 'fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm opacity-0 transition-opacity duration-300';
-    
+
     const modal = document.createElement('div');
-    modal.className = 'bg-[#16161a] border border-[#2a2a2e] p-8 rounded-2xl shadow-2xl flex flex-col items-center gap-4 transform scale-95 transition-transform duration-300 max-w-sm w-full mx-4 text-center';
+    modal.className = 'bg-[#16161a] border border-[#2a2a2e] p-6 rounded-2xl shadow-2xl flex flex-col items-center gap-3 transform scale-95 transition-transform duration-300 max-w-md w-full mx-4 text-center';
 
     const titleEl = document.createElement('h2');
-    titleEl.className = 'text-3xl font-black text-white tracking-wide';
+    titleEl.className = 'text-2xl font-black text-white tracking-wide';
     titleEl.textContent = title;
 
     const subEl = document.createElement('p');
-    subEl.className = 'text-zinc-400 font-medium';
+    subEl.className = 'text-zinc-400 font-medium text-sm';
     subEl.textContent = subtitle;
 
+    const report = document.createElement('div');
+    report.className = 'w-full mt-1 text-left space-y-2.5';
+    report.innerHTML = `
+      <div class="bg-[#0d0d0f] border border-[#2a2a2e] rounded-xl p-3 space-y-2">
+        <div class="flex items-center justify-between text-xs">
+          <span class="text-zinc-400 font-semibold uppercase tracking-wider">Accuracy</span>
+          <span class="font-mono font-bold text-emerald-400 text-sm">${avgAcc !== null ? avgAcc + '%' : '—'}</span>
+        </div>
+        <div class="flex flex-wrap gap-1.5 text-[10px]">
+          ${classCounts.Brilliant ? `<span class="px-1.5 py-0.5 rounded border border-cyan-500/30 bg-cyan-500/10 text-cyan-300">!! ${classCounts.Brilliant}</span>` : ''}
+          ${classCounts['Best Move'] ? `<span class="px-1.5 py-0.5 rounded border border-emerald-500/30 bg-emerald-500/10 text-emerald-300">★ ${classCounts['Best Move']}</span>` : ''}
+          ${classCounts.Excellent ? `<span class="px-1.5 py-0.5 rounded border border-teal-500/30 bg-teal-500/10 text-teal-300">✓ ${classCounts.Excellent}</span>` : ''}
+          ${classCounts.Inaccuracy ? `<span class="px-1.5 py-0.5 rounded border border-amber-500/30 bg-amber-500/10 text-amber-300">?! ${classCounts.Inaccuracy}</span>` : ''}
+          ${classCounts.Mistake ? `<span class="px-1.5 py-0.5 rounded border border-orange-500/30 bg-orange-500/10 text-orange-300">? ${classCounts.Mistake}</span>` : ''}
+          ${classCounts.Blunder ? `<span class="px-1.5 py-0.5 rounded border border-red-500/30 bg-red-500/10 text-red-300">?? ${classCounts.Blunder}</span>` : ''}
+        </div>
+        <p class="text-[10px] text-zinc-500 truncate">${openingLabel}</p>
+      </div>
+      ${worst.length ? `
+        <div class="bg-[#0d0d0f] border border-red-500/20 rounded-xl p-3">
+          <div class="text-[10px] font-bold text-red-400 uppercase tracking-wider mb-1.5">Review these moves</div>
+          <div class="space-y-1">
+            ${worst.map(m => {
+              const idx = this.moveHistory.indexOf(m) + 1;
+              return `<button onclick="window.app.closeGameOverAndReview(${idx})" class="w-full text-left text-xs px-2 py-1.5 rounded bg-red-950/20 hover:bg-red-950/40 border border-red-500/20 text-zinc-200 cursor-pointer flex justify-between">
+                <span class="font-mono">${m.san}</span>
+                <span class="text-red-400 font-semibold">${m.classification}${m.bestMoveSan ? ' → ' + m.bestMoveSan : ''}</span>
+              </button>`;
+            }).join('')}
+          </div>
+        </div>
+      ` : ''}
+      ${best.length ? `
+        <div class="bg-[#0d0d0f] border border-emerald-500/20 rounded-xl p-3">
+          <div class="text-[10px] font-bold text-emerald-400 uppercase tracking-wider mb-1.5">Strong moments</div>
+          <div class="flex flex-wrap gap-1">
+            ${best.map(m => `<span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-300 border border-emerald-500/20">${m.san}</span>`).join('')}
+          </div>
+        </div>
+      ` : ''}
+    `;
+
+    const btnRow = document.createElement('div');
+    btnRow.className = 'flex gap-2 mt-2 w-full';
+
+    const reviewBtn = document.createElement('button');
+    reviewBtn.className = 'flex-1 px-4 py-2.5 bg-blue-600 hover:bg-blue-500 text-white font-bold rounded-lg transition-colors text-sm';
+    reviewBtn.textContent = 'Review in Deep Dive';
+    reviewBtn.onclick = () => {
+      overlay.remove();
+      const deepTab = document.querySelector('[data-tab="deepdive"]');
+      if (deepTab) deepTab.click();
+      this.enterDeepDiveFromGame?.();
+      this.scrubDeepDiveToPly(this.moveHistory.length);
+    };
+
     const closeBtn = document.createElement('button');
-    closeBtn.className = 'mt-4 px-6 py-2.5 bg-blue-600 hover:bg-blue-500 text-white font-bold rounded-lg transition-colors';
+    closeBtn.className = 'px-4 py-2.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 font-bold rounded-lg transition-colors text-sm';
     closeBtn.textContent = 'Close';
     closeBtn.onclick = () => {
       overlay.classList.remove('opacity-100');
@@ -1111,9 +1325,13 @@ class VanguardChessApp {
       setTimeout(() => overlay.remove(), 300);
     };
 
+    btnRow.appendChild(reviewBtn);
+    btnRow.appendChild(closeBtn);
+
     modal.appendChild(titleEl);
     modal.appendChild(subEl);
-    modal.appendChild(closeBtn);
+    modal.appendChild(report);
+    modal.appendChild(btnRow);
     overlay.appendChild(modal);
     document.body.appendChild(overlay);
 
@@ -1123,6 +1341,15 @@ class VanguardChessApp {
       modal.classList.remove('scale-95');
       modal.classList.add('scale-100');
     });
+  }
+
+  closeGameOverAndReview(plyIndex) {
+    const modal = document.getElementById('game-over-modal');
+    if (modal) modal.remove();
+    const deepTab = document.querySelector('[data-tab="deepdive"]');
+    if (deepTab) deepTab.click();
+    if (typeof this.enterDeepDiveFromGame === 'function') this.enterDeepDiveFromGame();
+    this.scrubDeepDiveToPly(plyIndex);
   }
 
   checkGameOver() {
@@ -1154,10 +1381,27 @@ class VanguardChessApp {
 
     this.currentPlyIndex = plyIndex;
 
-    const tempGame = new Chess();
-    for (let i = 0; i < plyIndex; i++) {
-      const item = this.moveHistory[i];
-      tempGame.move({ from: item.from, to: item.to, promotion: 'q' });
+    const START_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
+    let tempGame;
+
+    if (plyIndex === 0) {
+      tempGame = new Chess(START_FEN);
+    } else if (this.moveHistory[plyIndex - 1]?.fen) {
+      try {
+        tempGame = new Chess(this.moveHistory[plyIndex - 1].fen);
+      } catch {
+        tempGame = null;
+      }
+    }
+
+    if (!tempGame) {
+      tempGame = new Chess();
+      for (let i = 0; i < plyIndex; i++) {
+        const item = this.moveHistory[i];
+        if (item?.from && item?.to) {
+          tempGame.move({ from: item.from, to: item.to, promotion: item.promotion || 'q' });
+        }
+      }
     }
 
     this.gameBoard.setChessGame(tempGame);
@@ -1176,7 +1420,6 @@ class VanguardChessApp {
     this.updateTimelineProgress();
     this.updateCapturedPieces();
 
-    // Update Threat Radar to match the scrubbed state
     const facts = FactsEngine.analyze(tempGame);
     this.updateThreatRadar(facts);
   }
@@ -1285,25 +1528,46 @@ class VanguardChessApp {
   }
 
   async scrubDeepDiveToPly(plyIndex) {
-    // SAFE: Ensure plyIndex is a valid number
     if (plyIndex === undefined || plyIndex === null || isNaN(plyIndex) || !isFinite(plyIndex)) {
       plyIndex = 0;
     }
-    
-    // SAFE: Clamp to valid range
     plyIndex = Math.max(0, Math.min(plyIndex, this.moveHistory.length));
-    
     this.deepDivePly = plyIndex;
 
-    this.deepDiveGame = new Chess();
-    for (let i = 0; i < plyIndex; i++) {
-      const item = this.moveHistory[i];
-      // SAFE: Skip invalid items
-      if (item && item.from && item.to) {
+    // Prefer stored FEN after the target ply (avoids full replay on long games).
+    // moveHistory[i].fen is the position AFTER move i.
+    const START_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
+    let loadedFromFen = false;
+
+    if (plyIndex === 0) {
+      this.deepDiveGame = new Chess(START_FEN);
+      loadedFromFen = true;
+    } else {
+      const target = this.moveHistory[plyIndex - 1];
+      if (target && target.fen) {
         try {
-          this.deepDiveGame.move({ from: item.from, to: item.to, promotion: 'q' });
+          this.deepDiveGame = new Chess(target.fen);
+          loadedFromFen = true;
         } catch (e) {
-          console.warn('Invalid move in deep dive replay:', item);
+          console.warn('Invalid stored FEN, falling back to replay:', e);
+        }
+      }
+    }
+
+    if (!loadedFromFen) {
+      this.deepDiveGame = new Chess();
+      for (let i = 0; i < plyIndex; i++) {
+        const item = this.moveHistory[i];
+        if (item && item.from && item.to) {
+          try {
+            this.deepDiveGame.move({
+              from: item.from,
+              to: item.to,
+              promotion: item.promotion || 'q'
+            });
+          } catch (e) {
+            console.warn('Invalid move in deep dive replay:', item);
+          }
         }
       }
     }
@@ -1313,7 +1577,6 @@ class VanguardChessApp {
       this.mainLineBoard.setOrientation(this.playerColor);
     }
 
-    // SAFE: Set last move only if valid
     if (plyIndex > 0) {
       const last = this.moveHistory[plyIndex - 1];
       if (last && last.from && last.to) {
@@ -1332,12 +1595,11 @@ class VanguardChessApp {
     }
 
     this.loadBranchCandidates();
-    
-    // SAFE: Render eval graph with a small delay to ensure DOM is ready
+
     setTimeout(() => {
       this.renderEvalGraph();
     }, 50);
-    
+
     this.updateDeepDiveCoachReview(plyIndex);
   }
 
@@ -1454,6 +1716,15 @@ class VanguardChessApp {
               ${explanation.warning || 'No critical hazards detected. Maintain active pieces.'}
             </div>
           </div>
+
+          ${(['Mistake', 'Blunder', 'Inaccuracy'].includes(classification) && moveItem.bestMoveSan)
+            ? `<button
+                id="dd-show-refutation-btn"
+                onclick="window.app.showWhyMoveFails(${plyIndex})"
+                class="mt-2 w-full px-3 py-2 rounded-lg bg-red-600/20 hover:bg-red-600/35 border border-red-500/40 text-red-300 text-xs font-bold transition-colors cursor-pointer flex items-center justify-center gap-2">
+                ▶ Show why ${san} fails — play best line (${moveItem.bestMoveSan})
+              </button>`
+            : ''}
         </div>
       </div>
 
@@ -1476,6 +1747,75 @@ class VanguardChessApp {
         </div>
       </div>
     `;
+  }
+
+  /**
+   * Load the engine's best alternative after a Mistake/Blunder onto the branch board
+   * so the student can see the concrete punishing / better line.
+   * @param {number} plyIndex - Deep Dive ply of the bad move (1-based in history terms)
+   */
+  async showWhyMoveFails(plyIndex) {
+    if (plyIndex < 1 || plyIndex > this.moveHistory.length) return;
+
+    const moveItem = this.moveHistory[plyIndex - 1];
+    if (!moveItem) return;
+
+    // Position BEFORE the bad move
+    const START_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
+    let fenBefore = START_FEN;
+    if (plyIndex === 1) {
+      fenBefore = START_FEN;
+    } else if (this.moveHistory[plyIndex - 2]?.fen) {
+      fenBefore = this.moveHistory[plyIndex - 2].fen;
+    } else {
+      const g = new Chess();
+      for (let i = 0; i < plyIndex - 1; i++) {
+        const m = this.moveHistory[i];
+        if (m?.from && m?.to) g.move({ from: m.from, to: m.to, promotion: m.promotion || 'q' });
+      }
+      fenBefore = g.fen();
+    }
+
+    // Resolve best UCI: prefer stored bestMoveSan → analyze
+    let bestUci = null;
+    try {
+      const candidates = await this.engine.analyzePosition(fenBefore, 3);
+      if (candidates && candidates.length > 0) {
+        // Prefer exact match to stored bestMoveSan if available
+        if (moveItem.bestMoveSan) {
+          const match = candidates.find(c => c.san === moveItem.bestMoveSan);
+          bestUci = match ? match.moveUci : candidates[0].moveUci;
+        } else {
+          bestUci = candidates[0].moveUci;
+        }
+      }
+    } catch (e) {
+      console.warn('showWhyMoveFails analysis failed:', e);
+    }
+
+    if (!bestUci) {
+      this.coach.speak('Could not compute the refutation line for this position.', 'concern', null, true);
+      return;
+    }
+
+    // Scrub main line to the position BEFORE the bad move so branch candidates match
+    await this.scrubDeepDiveToPly(plyIndex - 1);
+
+    // Load the 10-ply continuation for the engine's best alternative
+    this.selectedBranchMove = bestUci;
+    this.generateBranchContinuation(bestUci);
+
+    const altSan = moveItem.bestMoveSan || bestUci;
+    this.coach.speak(
+      `Here is why ${moveItem.san} fails. The stronger idea was ${altSan}. Step through the branch board to see the critical line.`,
+      'concern',
+      {
+        rationale: `Instead of ${moveItem.san}, ${altSan} keeps (or improves) the evaluation and denies the opponent's key resources.`,
+        enemyPlan: `After the inferior ${moveItem.san}, the opponent can punish the loose structure or material.`,
+        warning: `Compare the branch continuation with what actually happened in the game.`
+      },
+      true
+    );
   }
 
   getClassificationBadge(classification) {
@@ -1717,6 +2057,125 @@ class VanguardChessApp {
 
     this.switchTab('deepdive');
     this.coach.speak(`Loaded "${gameRecord.title}" into Deep Dive review! Let's examine every key moment.`, 'tactical');
+    this.scrubDeepDiveToPly(this.moveHistory.length);
+  }
+
+  /**
+   * Parse a PGN string, rebuild moveHistory, and open Deep Dive for review.
+   * Uses chess.js loadPgn — supports standard headers and move lists.
+   */
+  async importPgn() {
+    const ta = document.getElementById('pgn-import-textarea');
+    const status = document.getElementById('pgn-import-status');
+    const raw = (ta?.value || '').trim();
+
+    if (!raw) {
+      if (status) {
+        status.textContent = 'Paste a PGN first.';
+        status.className = 'text-[11px] text-amber-400';
+      }
+      return;
+    }
+
+    try {
+      const { moves: newHistory, finalFen } = parsePgnToHistory(raw);
+
+      this.moveHistory = newHistory;
+      this.currentPlyIndex = newHistory.length;
+      this.playerAccuracyScores = [];
+      this.gameActive = false;
+
+      this.game.load(finalFen);
+      if (this.gameBoard) {
+        this.gameBoard.setChessGame(this.game);
+        this.gameBoard.setInteractive(false);
+      }
+
+      if (status) {
+        status.textContent = `Loaded ${newHistory.length} moves. Classifying with Stockfish…`;
+        status.className = 'text-[11px] text-amber-400';
+      }
+
+      this.switchTab('deepdive');
+      this.scrubDeepDiveToPly(newHistory.length);
+      this.coach.speak(
+        `PGN imported — ${newHistory.length} moves. Running Stockfish classification so Mistakes and Blunders light up in Deep Dive…`,
+        'happy',
+        null,
+        true
+      );
+
+      const playerElo =
+        this.settings.chessElo ||
+        (this.settings.difficulty === 'Beginner'
+          ? 1000
+          : this.settings.difficulty === 'Master'
+            ? 2200
+            : 1500);
+
+      // Classify in background; update UI as each move completes
+      const accuracy = await classifyMoveHistory({
+        engine: this.engine,
+        moveHistory: this.moveHistory,
+        playerElo,
+        // Book check against prefix only (not full history including future moves)
+        bookChecker: (san, idx, history) => {
+          const prefix = history.slice(0, idx).map((m) => m.san);
+          const test = [...prefix, san];
+          for (const opening of OPENINGS_DATABASE) {
+            if (test.length > opening.moves.length) continue;
+            let match = true;
+            for (let j = 0; j < test.length; j++) {
+              if (opening.moves[j] !== test[j]) {
+                match = false;
+                break;
+              }
+            }
+            if (match) return { isBook: true, openingName: opening.name };
+          }
+          return { isBook: false };
+        },
+        onProgress: (done, total) => {
+          if (status) {
+            status.textContent = `Classifying… ${done}/${total}`;
+            status.className = 'text-[11px] text-amber-400';
+          }
+          if (this.deepDivePly > 0 && this.deepDivePly <= done) {
+            this.updateDeepDiveCoachReview(this.deepDivePly);
+            this.renderEvalGraph();
+          }
+        }
+      });
+
+      this.playerAccuracyScores = accuracy;
+
+      if (status) {
+        const blunders = this.moveHistory.filter((m) => m.classification === 'Blunder').length;
+        const mistakes = this.moveHistory.filter((m) => m.classification === 'Mistake').length;
+        status.textContent = `Done — ${newHistory.length} moves (${mistakes} mistakes, ${blunders} blunders).`;
+        status.className = 'text-[11px] text-emerald-400';
+      }
+
+      this.scrubDeepDiveToPly(this.moveHistory.length);
+      this.coach.speak(
+        `Classification complete. Open Deep Dive and tap any Mistake or Blunder for “Show why this fails.”`,
+        'supportive',
+        null,
+        true
+      );
+    } catch (err) {
+      console.error('PGN import failed:', err);
+      if (status) {
+        status.textContent = 'Could not parse PGN. Check format and try again.';
+        status.className = 'text-[11px] text-red-400';
+      }
+      this.coach.speak(
+        'That PGN could not be parsed. Make sure it includes a valid move list.',
+        'concern',
+        null,
+        true
+      );
+    }
   }
 
   renderSavedGamesList() {
@@ -1868,10 +2327,10 @@ class VanguardChessApp {
       evalStr = candidateMoves[0].evalStr || '0.00';
 
       if (playerPlayedMove) {
-        const bestUci = candidateMoves[0].moveUci;
         const playerUci = playerPlayedMove.from + playerPlayedMove.to + (playerPlayedMove.promotion || '');
-        const playedCand = candidateMoves.find(c => c.moveUci === playerUci);
-        const playedScore = playedCand ? playedCand.score : (topScore - 120);
+        const playedCand = candidateMoves.find(c => c.moveUci === playerUci || c.moveUci === playerUci.slice(0, 4));
+        // Soft fallback only — accuracy here is secondary to the main classification path
+        const playedScore = playedCand ? playedCand.score : (topScore - 40);
 
         const diff = Math.max(0, topScore - playedScore);
         const moveAcc = Math.max(15, Math.round(100 * Math.exp(-0.003 * diff)));
@@ -2882,6 +3341,308 @@ class VanguardChessApp {
     } catch (e) {
       console.error('Error explaining opponent move:', e);
       this.coach.speak(`They played ${lastOppMove.san}. Make sure your pieces are defended and search for a solid reply!`, 'concern', null, true);
+    }
+  }
+
+  /**
+   * Temporarily load position before the error; student must play the better move.
+   * On success, restore live game and resume AI.
+   */
+  async startLessonPractice({ fenBefore, bestUci, bestMoveSan, playedSan }) {
+    const { isCorrectPracticeMove } = await import('./lessonCard.js');
+    this.lessonPracticeMode = true;
+    this.lessonPractice = {
+      fenBefore,
+      bestUci,
+      bestMoveSan,
+      playedSan,
+      backupFen: this.game.fen(),
+      backupInteractive: this.gameActive
+    };
+
+    try {
+      this.game.load(fenBefore);
+      this.gameBoard.setChessGame(this.game);
+      this.gameBoard.setInteractive(true);
+      this.gameBoard.clearArrows();
+      if (bestUci && bestUci.length >= 4) {
+        // subtle hint: dest square only would be too easy — show nothing, force calculation
+      }
+      this.coach.speak(
+        `Practice: find ${bestMoveSan || 'the better move'} instead of ${playedSan}.`,
+        'supportive',
+        null,
+        true
+      );
+
+      // Intercept next move via one-shot wrapper
+      const originalOnMove = this._practiceOriginalOnMove;
+      this.gameBoard.setOnMove?.(null);
+      const handler = async (move) => {
+        if (!this.lessonPracticeMode) return;
+        if (isCorrectPracticeMove(move, bestUci)) {
+          this.coach.speak(`Correct — ${bestMoveSan}! Internalize that idea.`, 'happy', null, true);
+          this.endLessonPractice(true);
+        } else {
+          this.coach.speak(
+            `Not yet. You played ${move.san}. Look for ${bestMoveSan}.`,
+            'concern',
+            null,
+            true
+          );
+          // Undo wrong try
+          this.game.undo();
+          this.gameBoard.setChessGame(this.game);
+        }
+      };
+      // Board uses constructor callback — use handlePlayerMove gate instead
+      this._lessonPracticeHandler = handler;
+    } catch (e) {
+      console.error('Lesson practice failed:', e);
+      this.endLessonPractice(false);
+    }
+  }
+
+  endLessonPractice(success) {
+    if (!this.lessonPractice) {
+      this.lessonPracticeMode = false;
+      return;
+    }
+    const { backupFen } = this.lessonPractice;
+    this.lessonPracticeMode = false;
+    this.lessonPractice = null;
+    this._lessonPracticeHandler = null;
+
+    try {
+      this.game.load(backupFen);
+      this.gameBoard.setChessGame(this.game);
+      this.gameBoard.setInteractive(this.gameActive);
+    } catch (e) {
+      console.warn(e);
+    }
+
+    if (success) {
+      const isAiTurn =
+        (this.playerColor === 'white' && this.game.turn() === 'b') ||
+        (this.playerColor === 'black' && this.game.turn() === 'w');
+      if (isAiTurn && this.gameActive) {
+        setTimeout(() => this.triggerAiMove(), 800);
+      }
+    } else {
+      const isAiTurn =
+        (this.playerColor === 'white' && this.game.turn() === 'b') ||
+        (this.playerColor === 'black' && this.game.turn() === 'w');
+      if (isAiTurn && this.gameActive) {
+        setTimeout(() => this.triggerAiMove(), 800);
+      }
+    }
+  }
+
+  /**
+   * Daily / due puzzle from blunder bank.
+   */
+  async startDuePuzzle() {
+    const { PuzzleBank } = await import('./puzzleBank.js');
+    const { isCorrectPracticeMove } = await import('./lessonCard.js');
+    const due = PuzzleBank.getDue(1);
+    if (!due.length) {
+      this.coach.speak('No puzzles due. Play more games — your mistakes become your training set.', 'happy', null, true);
+      return;
+    }
+    const pz = due[0];
+    this.activePuzzle = pz;
+    this.lessonPracticeMode = true;
+    this.lessonPractice = {
+      fenBefore: pz.fen,
+      bestUci: pz.bestUci,
+      bestMoveSan: pz.bestMoveSan,
+      playedSan: pz.playedSan,
+      backupFen: this.game.fen(),
+      puzzleId: pz.id
+    };
+
+    this.switchTab('play');
+    this.game.load(pz.fen);
+    this.gameBoard.setChessGame(this.game);
+    this.gameBoard.setOrientation(pz.orientation || this.playerColor);
+    this.gameBoard.setInteractive(true);
+    this.gameActive = false; // don't run AI during puzzle
+    this.coach.speak(
+      pz.principle
+        ? `Puzzle: ${pz.principle}`
+        : `Find the better move (you once played ${pz.playedSan}).`,
+      'tactical',
+      null,
+      true
+    );
+    this._lessonPracticeHandler = async (move) => {
+      if (isCorrectPracticeMove(move, pz.bestUci)) {
+        PuzzleBank.recordAttempt(pz.id, true);
+        this.coach.speak(`Solved! ${pz.bestMoveSan || move.san}`, 'happy', null, true);
+        this.activePuzzle = null;
+        this.lessonPracticeMode = false;
+        this._lessonPracticeHandler = null;
+        this.refreshPuzzleDueBadge();
+      } else {
+        PuzzleBank.recordAttempt(pz.id, false);
+        this.coach.speak(`Not this time. Hint: ${pz.bestMoveSan || 'recalculate checks and captures.'}`, 'concern', null, true);
+        this.game.undo();
+        this.gameBoard.setChessGame(this.game);
+        this.refreshPuzzleDueBadge();
+      }
+    };
+  }
+
+  refreshPuzzleDueBadge() {
+    import('./puzzleBank.js').then(({ PuzzleBank }) => {
+      const n = PuzzleBank.countDue();
+      const el = document.getElementById('puzzle-due-count');
+      if (el) el.textContent = String(n);
+      const btn = document.getElementById('btn-start-puzzle');
+      if (btn) btn.disabled = n === 0;
+    }).catch(() => {});
+  }
+
+  async initTrapTrainerUI() {
+    try {
+      const { OPENING_TRAPS } = await import('./traps.js');
+      const sel = document.getElementById('trap-select');
+      if (!sel) return;
+      sel.innerHTML = OPENING_TRAPS.map(
+        (t) =>
+          `<option value="${t.id}">${t.level === 'beginner' ? '●' : '◆'} ${t.name}</option>`
+      ).join('');
+      this.updateTrapPreview();
+    } catch (e) {
+      console.warn('Trap trainer UI init failed:', e);
+    }
+  }
+
+  async updateTrapPreview() {
+    const { getTrapById } = await import('./traps.js');
+    const id = document.getElementById('trap-select')?.value;
+    const t = id ? getTrapById(id) : null;
+    const el = document.getElementById('trap-principle-preview');
+    if (!el) return;
+    if (!t) {
+      el.textContent = 'Select a trap to see the principle.';
+      return;
+    }
+    el.innerHTML = `<span class="text-rose-300 font-semibold">${t.mode === 'defend' ? 'Defend' : 'Punish'}</span> · <span class="text-zinc-400">${t.opening}</span><br>${t.principle}`;
+  }
+
+  /**
+   * Load trap critical position on the live board; student must play the safe move.
+   */
+  async startTrapDrill(trapId) {
+    const { getTrapById, applySetupMoves } = await import('./traps.js');
+    const { isCorrectPracticeMove } = await import('./lessonCard.js');
+    const trap = getTrapById(trapId);
+    if (!trap) return;
+
+    const status = document.getElementById('trap-drill-status');
+    try {
+      const g = new Chess();
+      applySetupMoves(g, trap.setupMoves);
+      const fen = g.fen();
+
+      this.switchTab('play');
+      this.gameActive = false;
+      this.lessonPracticeMode = true;
+      this.lessonPractice = {
+        fenBefore: fen,
+        bestUci: trap.safeUci,
+        bestMoveSan: trap.safeSan,
+        playedSan: trap.baitSan,
+        backupFen: this.game.fen(),
+        trapId: trap.id
+      };
+
+      this.game.load(fen);
+      this.gameBoard.setChessGame(this.game);
+      this.gameBoard.setOrientation(trap.orientation || this.playerColor);
+      this.gameBoard.setInteractive(true);
+      this.gameBoard.clearArrows();
+
+      if (status) {
+        status.textContent = `Find ${trap.safeSan} — avoid ${trap.baitSan}`;
+        status.className = 'text-[11px] text-rose-300 self-center';
+      }
+
+      this.coach.speak(
+        `${trap.name}: ${trap.principle}`,
+        'concern',
+        {
+          rationale: `Correct move: ${trap.safeSan}. The bait ${trap.baitSan} is what many players play automatically.`,
+          enemyPlan: trap.ifYouFail,
+          warning: 'Calculate checks, captures, and threats before the natural-looking move.'
+        },
+        true
+      );
+
+      this._lessonPracticeHandler = async (move) => {
+        const uci = move.from + move.to + (move.promotion || '');
+        if (isCorrectPracticeMove(move, trap.safeUci) || move.san === trap.safeSan) {
+          this.coach.speak(
+            `Correct — ${trap.safeSan}! ${trap.principle}`,
+            'happy',
+            null,
+            true
+          );
+          if (status) {
+            status.textContent = 'Solved ✓';
+            status.className = 'text-[11px] text-emerald-400 self-center';
+          }
+          // Optional: bank as puzzle for spaced review
+          try {
+            const { PuzzleBank } = await import('./puzzleBank.js');
+            PuzzleBank.add({
+              fen,
+              bestUci: trap.safeUci,
+              bestMoveSan: trap.safeSan,
+              playedSan: trap.baitSan,
+              classification: 'Trap',
+              principle: trap.principle,
+              orientation: trap.orientation || 'white'
+            });
+            this.refreshPuzzleDueBadge();
+          } catch {
+            /* ignore */
+          }
+          this.lessonPracticeMode = false;
+          this._lessonPracticeHandler = null;
+          this.lessonPractice = null;
+        } else if (move.san === trap.baitSan || uci === trap.baitUci) {
+          this.coach.speak(
+            `That's the trap! ${trap.ifYouFail}`,
+            'concern',
+            { rationale: `You needed ${trap.safeSan}.`, warning: trap.principle },
+            true
+          );
+          this.game.undo();
+          this.gameBoard.setChessGame(this.game);
+          if (status) {
+            status.textContent = `Bait played — try ${trap.safeSan}`;
+            status.className = 'text-[11px] text-amber-400 self-center';
+          }
+        } else {
+          this.coach.speak(
+            `Not the key idea. Look for ${trap.safeSan}.`,
+            'concern',
+            null,
+            true
+          );
+          this.game.undo();
+          this.gameBoard.setChessGame(this.game);
+        }
+      };
+    } catch (e) {
+      console.error('Trap drill failed:', e);
+      if (status) {
+        status.textContent = 'Could not load trap position.';
+        status.className = 'text-[11px] text-red-400 self-center';
+      }
+      this.coach.speak('This trap position failed to load. Try another.', 'concern', null, true);
     }
   }
 }

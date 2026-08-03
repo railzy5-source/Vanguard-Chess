@@ -133,142 +133,123 @@ export class ChessEngine {
   }
 
   /**
-   * Sets engine strength parameters based on target ELO
+   * Map named difficulty levels to approximate Elo targets.
+   * All strength limiting goes through setEngineElo so behaviour is consistent.
+   */
+  static DIFFICULTY_ELO = {
+    Beginner: 1000,
+    Club: 1500,
+    Master: 2200
+  };
+
+  /**
+   * Sets engine strength parameters based on target ELO.
+   * Uses Stockfish native UCI_LimitStrength + UCI_Elo + Skill Level only.
+   * No random-move lottery — that produced non-human, pedagogically useless positions.
    * @param {number} elo
-   * @returns {{depth: number, movetime: number, skillLevel: number, blunderChance: number}}
+   * @returns {{depth: number, movetime: number, skillLevel: number, elo: number}}
    */
   setEngineElo(elo) {
     const clampedElo = Math.max(100, Math.min(2700, elo));
-    
-    // Core strength controls
+
     this.sendCommand('setoption name UCI_LimitStrength value true');
     this.sendCommand(`setoption name UCI_Elo value ${clampedElo}`);
-    
+
     let skillLevel = 20;
     let depth = 12;
     let movetime = 1000;
-    let blunderChance = 0;
 
     if (clampedElo <= 600) {
       skillLevel = 0;
-      depth = 1;
-      movetime = 40;
-      blunderChance = 0.55;     // 55% chance to play a random move
-    } 
-    else if (clampedElo <= 1000) {
-      skillLevel = 0;
       depth = 2;
-      movetime = 100;
-      blunderChance = 0.40;
-    } 
-    else if (clampedElo <= 1400) {
-      skillLevel = 3;
+      movetime = 80;
+    } else if (clampedElo <= 1000) {
+      skillLevel = 1;
+      depth = 3;
+      movetime = 150;
+    } else if (clampedElo <= 1400) {
+      skillLevel = 4;
       depth = 5;
       movetime = 350;
-      blunderChance = 0.25;
-    } 
-    else if (clampedElo <= 1800) {
+    } else if (clampedElo <= 1800) {
       skillLevel = 8;
       depth = 8;
       movetime = 700;
-      blunderChance = 0.12;
-    } 
-    else if (clampedElo <= 2200) {
+    } else if (clampedElo <= 2200) {
       skillLevel = 14;
       depth = 11;
       movetime = 1300;
-      blunderChance = 0.05;
-    } 
-    else {
+    } else {
       skillLevel = 20;
-      depth = 18;
-      movetime = 2500;
-      blunderChance = 0;
+      depth = 16;
+      movetime = 2200;
     }
 
     this.sendCommand(`setoption name Skill Level value ${skillLevel}`);
-    this.sendCommand('setoption name Contempt value 35');
+    this.sendCommand('setoption name Contempt value 0');
 
-    this.currentSkillLevel = skillLevel; // BUG FIX: Track current skill level
-    this.currentElo = clampedElo; // BUG FIX: Track current ELO so classification logic matches actual engine strength
+    this.currentSkillLevel = skillLevel;
+    this.currentElo = clampedElo;
 
-    console.log(`Engine set to ${clampedElo} Elo | Skill:${skillLevel} | Depth:${depth} | Blunder:${Math.round(blunderChance*100)}%`);
+    console.log(`Engine set to ~${clampedElo} Elo | Skill:${skillLevel} | Depth:${depth} | Movetime:${movetime}ms`);
 
-    return { depth, movetime, skillLevel, blunderChance };
+    return { depth, movetime, skillLevel, elo: clampedElo };
   }
 
   /**
-   * Sets engine difficulty level
-   * @param {'Beginner'|'Club'|'Master'|'ELO'} level 
+   * Sets engine difficulty level.
+   * Beginner/Club/Master are mapped to Elo targets so strength limiting is consistent.
+   * @param {'Beginner'|'Club'|'Master'|'ELO'} level
    * @param {number} chessElo
    */
   setDifficulty(level, chessElo = 1500) {
     this.difficulty = level;
-    if (this.worker) {
-      if (level === 'Beginner') {
-        this.sendCommand('setoption name UCI_LimitStrength value false');
-        this.sendCommand('setoption name Skill Level value 3');
-        this.currentSkillLevel = 3; // BUG FIX: Track skill
-      } else if (level === 'Club') {
-        this.sendCommand('setoption name UCI_LimitStrength value false');
-        this.sendCommand('setoption name Skill Level value 10');
-        this.currentSkillLevel = 10; // BUG FIX: Track skill
-      } else if (level === 'Master') {
-        this.sendCommand('setoption name UCI_LimitStrength value false');
-        this.sendCommand('setoption name Skill Level value 20');
-        this.currentSkillLevel = 20; // BUG FIX: Track skill
-      } else if (level === 'ELO') {
-        this.setEngineElo(chessElo);
-      }
+    if (!this.worker) return;
+
+    if (level === 'ELO') {
+      this.setEngineElo(chessElo);
+    } else {
+      const targetElo = ChessEngine.DIFFICULTY_ELO[level] || 1500;
+      this.setEngineElo(targetElo);
     }
   }
 
   /**
-   * Gets best move for current position
-   * @param {string} fen 
-   * @param {'white'|'black'} turn 
-   * @returns {Promise<{bestMove: string, multiPV: Array, blunderChance: number}>}
+   * Gets best move for current position using native strength limiting only.
+   * @param {string} fen
+   * @param {'Beginner'|'Club'|'Master'|'ELO'} difficulty
+   * @param {number} chessElo
+   * @returns {Promise<{bestMove: string, multiPV: Array}>}
    */
   getBestMove(fen, difficulty = this.difficulty, chessElo = 1500) {
     return new Promise((resolve) => {
       this.multiPVData = [];
 
-      let depth = 8;
-      let movetime = 800;
-      let blunderChance = 0;
-
-      if (difficulty === 'Beginner') {
-        depth = 3;
-        movetime = 400;
-        this.sendCommand('setoption name UCI_LimitStrength value false');
-        this.sendCommand('setoption name Skill Level value 3');
-      } else if (difficulty === 'Master') {
-        depth = 12;
-        movetime = 1500;
-        this.sendCommand('setoption name UCI_LimitStrength value false');
-        this.sendCommand('setoption name Skill Level value 20');
-      } else if (difficulty === 'ELO') {
-        const settings = this.setEngineElo(chessElo);
-        depth = settings.depth;
-        movetime = settings.movetime;
-        blunderChance = settings.blunderChance;
+      // Always resolve strength through setEngineElo for consistency
+      let targetElo = chessElo;
+      if (difficulty !== 'ELO') {
+        targetElo = ChessEngine.DIFFICULTY_ELO[difficulty] || 1500;
       }
+      const settings = this.setEngineElo(targetElo);
+      const depth = settings.depth;
+      const movetime = settings.movetime;
 
       if (this.worker && this.isReady) {
         this.engineBusy = true;
-        this.currentTask = { type: 'bestmove', resolve: (res) => resolve({...res, blunderChance}) };
+        this.currentTask = {
+          type: 'bestmove',
+          resolve: (res) => resolve(res)
+        };
 
         this.sendCommand(`position fen ${fen}`);
         this.sendCommand(`go depth ${depth} movetime ${movetime}`);
       } else {
-        // Fallback evaluation if worker isn't loaded
         const fallback = this.fallbackAnalyze(fen, 3);
         const best = fallback[0] ? fallback[0].moveUci : null;
         setTimeout(() => {
           resolve({
             bestMove: best,
-            multiPV: fallback,
-            blunderChance
+            multiPV: fallback
           });
         }, 300);
       }

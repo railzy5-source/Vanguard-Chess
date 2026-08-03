@@ -533,3 +533,25 @@
   background-color: #f1f5f9 !important;
 }
 
+
+/* Deep Dive mobile: collapsible secondary panels (branches, coach, tree body) */
+@media (max-width: 1023px) {
+  .dd-panel-body.dd-collapsed {
+    display: none !important;
+  }
+  .dd-mobile-toggle .dd-chevron {
+    transition: transform 0.15s ease;
+  }
+  .dd-mobile-toggle.dd-open .dd-chevron {
+    transform: rotate(180deg);
+  }
+}
+
+@media (min-width: 1024px) {
+  .dd-panel-body {
+    display: flex !important;
+  }
+  .dd-chevron {
+    display: none !important;
+  }
+}

@@ -283,6 +283,25 @@
 
       <!-- ==================== TAB: OPENINGS BOOK EXPLORER ==================== -->
       <section id="tab-openings" class="tab-content flex-col gap-6 w-full max-w-6xl mx-auto">
+        <!-- Opening traps trainer (defender-first) -->
+        <div class="bg-[#16161a] p-4 rounded-xl border border-rose-500/25 shadow-lg flex flex-col gap-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 class="font-bold text-white text-sm flex items-center gap-2">
+                <span class="text-rose-400">⚠</span> Opening Trap Trainer
+              </h2>
+              <p class="text-[11px] text-zinc-400 mt-0.5">Practice <strong class="text-zinc-300">not falling in</strong> — critical positions from Scholar’s Mate, Fried Liver, Blackburne Shilling, and more.</p>
+            </div>
+            <select id="trap-select" class="bg-[#0d0d0f] text-zinc-200 border border-[#2a2a2e] rounded-lg px-3 py-1.5 text-xs font-semibold focus:outline-none focus:border-rose-500 cursor-pointer max-w-[320px]"></select>
+          </div>
+          <p id="trap-principle-preview" class="text-xs text-zinc-300 leading-relaxed bg-[#0d0d0f] border border-[#2a2a2e] rounded-lg p-2.5"></p>
+          <div class="flex flex-wrap gap-2">
+            <button id="btn-start-trap" class="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs shadow cursor-pointer">Train this trap</button>
+            <button id="btn-random-trap" class="px-3 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 font-semibold text-xs cursor-pointer">Random trap</button>
+            <span id="trap-drill-status" class="text-[11px] text-zinc-500 self-center"></span>
+          </div>
+        </div>
+
         <!-- Top Controls Bar -->
         <div class="bg-[#16161a] p-4 rounded-xl border border-[#2a2a2e] flex flex-wrap items-center justify-between gap-4 shadow-lg">
           <div>
@@ -481,91 +500,81 @@
           </div>
         </div>
 
-        <!-- 3-Column Balanced Workbench Grid -->
-        <div class="grid grid-cols-1 lg:grid-cols-3 gap-5 items-start">
+        <!-- 3-Column Workbench: on mobile Replay first, then branches/coach, then decision tree -->
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-4 sm:gap-5 items-start">
           
-          <!-- COLUMN 1: Best Moves / Candidate Branches & Coach Naomi Review -->
-          <div class="flex flex-col gap-4">
-            <!-- Best Moves Card -->
-            <div class="flex flex-col gap-3.5 bg-[#16161a] p-4 rounded-xl border border-[#2a2a2e] shadow-md">
-              <div class="flex items-center justify-between border-b border-[#2a2a2e] pb-2.5">
+          <!-- COLUMN 1 (desktop left): Best Moves + Coach — order-2 on mobile -->
+          <div class="flex flex-col gap-4 order-2 lg:order-1">
+            <!-- Best Moves Card (collapsible on mobile) -->
+            <div class="flex flex-col gap-3.5 bg-[#16161a] p-3 sm:p-4 rounded-xl border border-[#2a2a2e] shadow-md">
+              <button type="button" class="dd-mobile-toggle flex items-center justify-between border-b border-[#2a2a2e] pb-2.5 w-full text-left lg:pointer-events-none" data-dd-panel="dd-panel-branches">
                 <div class="flex items-center gap-2">
                   <span class="w-2.5 h-2.5 rounded-full bg-blue-500"></span>
-                  <h3 class="font-bold text-zinc-200 text-xs sm:text-sm uppercase tracking-wider">
-                    Best Moves
-                  </h3>
+                  <h3 class="font-bold text-zinc-200 text-xs sm:text-sm uppercase tracking-wider">Best Moves</h3>
                 </div>
-                <span class="text-[10px] text-zinc-400 font-mono">Tap to branch</span>
-              </div>
+                <span class="text-[10px] text-zinc-400 font-mono flex items-center gap-1">
+                  <span class="hidden sm:inline">Tap to branch</span>
+                  <span class="dd-chevron lg:hidden text-zinc-500">▼</span>
+                </span>
+              </button>
 
-              <!-- Candidate Branch List -->
-              <div class="flex flex-col gap-2">
-                <div id="dd-branch-list" class="flex flex-col gap-2 max-h-[220px] overflow-y-auto pr-1">
+              <div id="dd-panel-branches" class="flex flex-col gap-2 dd-panel-body">
+                <div id="dd-branch-list" class="flex flex-col gap-2 max-h-[180px] sm:max-h-[220px] overflow-y-auto pr-1">
                   <div class="text-zinc-500 text-xs p-4 text-center">Select a move position to evaluate candidate branches.</div>
                 </div>
               </div>
             </div>
 
-            <!-- Coach Naomi Detailed Move Breakdown & Game Review Panel -->
-            <div class="bg-[#16161a] p-4 rounded-xl border border-[#2a2a2e] shadow-md flex flex-col gap-3">
-              <div class="border-b border-[#2a2a2e] pb-2.5 flex items-center justify-between">
+            <!-- Coach Review (collapsible on mobile) -->
+            <div class="bg-[#16161a] p-3 sm:p-4 rounded-xl border border-[#2a2a2e] shadow-md flex flex-col gap-3">
+              <button type="button" class="dd-mobile-toggle flex items-center justify-between border-b border-[#2a2a2e] pb-2.5 w-full text-left lg:pointer-events-none" data-dd-panel="dd-panel-coach">
                 <div class="flex items-center gap-2">
-                  <div class="w-7 h-7 rounded-full bg-blue-500/20 border border-blue-500/40 flex items-center justify-center text-blue-400 font-bold text-xs">
-                    👑
-                  </div>
-                  <div>
-                    <h4 class="font-bold text-white text-xs uppercase tracking-wider">
-                      Coach Naomi's Review
-                    </h4>
-                  </div>
+                  <div class="w-7 h-7 rounded-full bg-blue-500/20 border border-blue-500/40 flex items-center justify-center text-blue-400 font-bold text-xs">👑</div>
+                  <h4 class="font-bold text-white text-xs uppercase tracking-wider">Coach Naomi's Review</h4>
                 </div>
-                <span id="dd-coach-review-counter" class="text-[10px] font-mono bg-blue-500/10 text-blue-400 border border-blue-500/20 px-2.5 py-0.5 rounded">Move 0/0</span>
-              </div>
+                <span class="flex items-center gap-2">
+                  <span id="dd-coach-review-counter" class="text-[10px] font-mono bg-blue-500/10 text-blue-400 border border-blue-500/20 px-2.5 py-0.5 rounded">Move 0/0</span>
+                  <span class="dd-chevron lg:hidden text-zinc-500 text-[10px]">▼</span>
+                </span>
+              </button>
 
-              <div id="dd-coach-breakdown-content" class="flex flex-col gap-3 text-xs text-zinc-300">
-                <div class="text-zinc-500 text-xs p-4 text-center">Make moves or load a game to see Coach Naomi's detailed move breakdown.</div>
+              <div id="dd-panel-coach" class="flex flex-col gap-3 text-xs text-zinc-300 dd-panel-body">
+                <div id="dd-coach-breakdown-content" class="flex flex-col gap-3">
+                  <div class="text-zinc-500 text-xs p-4 text-center">Make moves or load a game to see Coach Naomi's detailed move breakdown.</div>
+                </div>
               </div>
             </div>
           </div>
 
-          <!-- COLUMN 2: Replay Board & Advantage Graph -->
-          <div class="flex flex-col gap-3.5 bg-[#16161a] p-4 rounded-xl border border-[#2a2a2e] shadow-md">
+          <!-- COLUMN 2: Replay Board — order-1 on mobile (primary) -->
+          <div class="flex flex-col gap-3.5 bg-[#16161a] p-3 sm:p-4 rounded-xl border border-[#2a2a2e] shadow-md order-1 lg:order-2">
             <div class="flex items-center justify-between border-b border-[#2a2a2e] pb-2.5">
               <div class="flex items-center gap-2">
                 <span class="w-2.5 h-2.5 rounded-full bg-blue-500 animate-pulse"></span>
-                <h3 class="font-bold text-zinc-200 text-xs sm:text-sm uppercase tracking-wider">
-                  Replay
-                </h3>
+                <h3 class="font-bold text-zinc-200 text-xs sm:text-sm uppercase tracking-wider">Replay</h3>
               </div>
               <span class="text-[10px] bg-blue-500/10 text-blue-400 border border-blue-500/20 px-2 py-0.5 rounded font-mono font-semibold">Stockfish MultiPV</span>
             </div>
 
-            <!-- Compact Advantage Graph -->
             <div class="bg-[#0d0d0f] p-2.5 rounded-lg border border-[#2a2a2e] flex flex-col gap-1.5">
               <div class="flex items-center justify-between">
                 <div class="flex items-center gap-1.5">
                   <span class="text-xs">📊</span>
                   <h4 class="font-bold text-zinc-300 text-[11px] uppercase tracking-wider">Advantage Graph</h4>
                 </div>
-                <span class="text-[10px] text-zinc-500">(Click points to jump)</span>
+                <span class="text-[10px] text-zinc-500">(tap points)</span>
               </div>
               <div class="w-full h-8 bg-[#16161a] rounded border border-[#2a2a2e] relative p-0.5 overflow-hidden flex items-center justify-center cursor-pointer" id="eval-graph-container">
-                <svg id="eval-graph-svg" class="w-full h-full" viewBox="0 0 600 40" preserveAspectRatio="none">
-                  <!-- Rendered dynamically -->
-                </svg>
+                <svg id="eval-graph-svg" class="w-full h-full" viewBox="0 0 600 40" preserveAspectRatio="none"></svg>
               </div>
             </div>
 
-            <!-- Constrained Board Wrapper -->
-            <div class="w-full max-w-[320px] mx-auto">
+            <div class="w-full max-w-[min(100%,360px)] mx-auto">
               <div id="main-line-board-container" class="w-full aspect-square"></div>
             </div>
 
-            <!-- Move Classification Summary -->
             <div class="bg-[#0d0d0f] p-2.5 rounded-lg border border-[#2a2a2e] flex flex-col gap-1.5 mt-auto">
-              <div class="flex items-center justify-between">
-                <span class="text-[11px] font-bold text-zinc-300 uppercase tracking-wider">Move Quality Counts</span>
-              </div>
+              <span class="text-[11px] font-bold text-zinc-300 uppercase tracking-wider">Move Quality Counts</span>
               <div class="flex flex-wrap items-center justify-between gap-1 text-[10px] font-bold">
                 <span class="px-1.5 py-0.5 rounded bg-cyan-500/10 text-cyan-400 border border-cyan-500/20" title="Brilliant">‼️ <span id="count-brilliant">0</span></span>
                 <span class="px-1.5 py-0.5 rounded bg-teal-500/10 text-teal-400 border border-teal-500/20" title="Great Move">⭐️ <span id="count-great">0</span></span>
@@ -578,39 +587,34 @@
             </div>
           </div>
 
-          <!-- COLUMN 3: Decision Tree & Predicted Continuation -->
-          <div class="flex flex-col gap-3.5 bg-[#16161a] p-4 rounded-xl border border-[#2a2a2e] shadow-md">
-            <div class="flex items-center justify-between border-b border-[#2a2a2e] pb-2.5">
-              <div class="flex items-center gap-2">
-                <span class="w-2.5 h-2.5 rounded-full bg-cyan-400"></span>
-                <h3 class="font-bold text-zinc-200 text-xs sm:text-sm uppercase tracking-wider">
-                  Decision Tree
-                </h3>
-              </div>
-              <div class="flex items-center gap-1.5 bg-[#0d0d0f] p-1 rounded-lg border border-[#2a2a2e]">
+          <!-- COLUMN 3: Decision Tree — order-3 on mobile (collapsible) -->
+          <div class="flex flex-col gap-3.5 bg-[#16161a] p-3 sm:p-4 rounded-xl border border-[#2a2a2e] shadow-md order-3 lg:order-3">
+            <div class="flex items-center justify-between border-b border-[#2a2a2e] pb-2.5 gap-2">
+              <button type="button" class="dd-mobile-toggle flex items-center gap-2 text-left lg:pointer-events-none min-w-0" data-dd-panel="dd-panel-tree">
+                <span class="w-2.5 h-2.5 rounded-full bg-cyan-400 shrink-0"></span>
+                <h3 class="font-bold text-zinc-200 text-xs sm:text-sm uppercase tracking-wider truncate">Decision Tree</h3>
+                <span class="dd-chevron lg:hidden text-zinc-500 text-[10px] ml-1">▼</span>
+              </button>
+              <div class="flex items-center gap-1.5 bg-[#0d0d0f] p-1 rounded-lg border border-[#2a2a2e] shrink-0">
                 <button id="branch-btn-prev" class="px-2 py-0.5 bg-[#1f1f23] hover:bg-[#2a2a30] text-xs rounded text-zinc-300 font-semibold cursor-pointer">Prev</button>
-                <span id="branch-ply-label" class="text-xs font-mono text-cyan-400 font-semibold px-2">Ply 1 / 10</span>
+                <span id="branch-ply-label" class="text-xs font-mono text-cyan-400 font-semibold px-1.5 sm:px-2">Ply 1 / 10</span>
                 <button id="branch-btn-next" class="px-2 py-0.5 bg-[#1f1f23] hover:bg-[#2a2a30] text-xs rounded text-zinc-300 font-semibold cursor-pointer">Next</button>
               </div>
             </div>
 
-            <p class="text-[11px] text-zinc-400 leading-snug">
-              Tap a best move to build a line from this ply. The right board shows exactly 10 plies ahead.
-            </p>
-
-            <!-- Constrained Board Wrapper -->
-            <div class="w-full max-w-[320px] mx-auto">
-              <div id="branch-board-container" class="w-full aspect-square"></div>
-            </div>
-
-            <!-- Continuation Move Timeline -->
-            <div class="p-2.5 bg-[#0d0d0f] rounded-lg border border-[#2a2a2e] flex flex-col gap-1.5 mt-auto">
-              <span class="text-[10px] font-bold text-zinc-400 uppercase tracking-wider flex items-center justify-between">
-                <span>10-Ply Variation Sequence</span>
-                <span class="text-zinc-500 text-[10px] normal-case">(Click to jump)</span>
-              </span>
-              <div id="dd-continuation-timeline" class="flex flex-wrap gap-1 py-0.5 max-h-[85px] overflow-y-auto">
-                <!-- Badges rendered dynamically -->
+            <div id="dd-panel-tree" class="flex flex-col gap-3 dd-panel-body">
+              <p class="text-[11px] text-zinc-400 leading-snug">
+                Tap a best move to build a line from this ply. Board shows 10 plies ahead.
+              </p>
+              <div class="w-full max-w-[min(100%,360px)] mx-auto">
+                <div id="branch-board-container" class="w-full aspect-square"></div>
+              </div>
+              <div class="p-2.5 bg-[#0d0d0f] rounded-lg border border-[#2a2a2e] flex flex-col gap-1.5 mt-auto">
+                <span class="text-[10px] font-bold text-zinc-400 uppercase tracking-wider flex items-center justify-between">
+                  <span>10-Ply Variation</span>
+                  <span class="text-zinc-500 text-[10px] normal-case">(tap to jump)</span>
+                </span>
+                <div id="dd-continuation-timeline" class="flex flex-wrap gap-1 py-0.5 max-h-[85px] overflow-y-auto"></div>
               </div>
             </div>
           </div>
@@ -792,7 +796,41 @@
 
         </div>
 
-        <!-- CARD 3: Saved Games Manager -->
+        <!-- Mistake puzzle bank -->
+        <div class="bg-[#16161a] p-5 rounded-xl border border-[#2a2a2e] shadow-lg flex flex-col gap-4">
+          <div class="border-b border-[#2a2a2e] pb-3 flex items-center justify-between">
+            <h3 class="font-bold text-white text-sm uppercase tracking-wider flex items-center gap-2">
+              <svg class="w-4 h-4 text-violet-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z"/></svg>
+              Mistake Puzzles
+            </h3>
+            <span class="text-xs font-mono bg-violet-500/15 text-violet-300 border border-violet-500/30 px-2 py-0.5 rounded">Due: <span id="puzzle-due-count">0</span></span>
+          </div>
+          <p class="text-[11px] text-zinc-400">Blunders and mistakes you save become spaced-repetition puzzles. Practice a few each day so the lesson sticks.</p>
+          <div class="flex flex-wrap gap-2">
+            <button id="btn-start-puzzle" class="px-4 py-2 rounded-lg bg-violet-600 hover:bg-violet-500 text-white font-bold text-xs shadow cursor-pointer transition-all">Practice due puzzle</button>
+            <button id="btn-clear-puzzles" class="px-3 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-400 font-semibold text-xs cursor-pointer">Clear bank</button>
+          </div>
+        </div>
+
+        <!-- CARD 3: PGN Import -->
+        <div class="bg-[#16161a] p-5 rounded-xl border border-[#2a2a2e] shadow-lg flex flex-col gap-4">
+          <div class="border-b border-[#2a2a2e] pb-3 flex items-center justify-between">
+            <h3 class="font-bold text-white text-sm uppercase tracking-wider flex items-center gap-2">
+              <svg class="w-4 h-4 text-amber-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+              Import PGN
+            </h3>
+            <span class="text-xs text-zinc-400">Lichess / Chess.com / any PGN</span>
+          </div>
+          <p class="text-[11px] text-zinc-400">Paste a full game PGN to load it into Deep Dive for review and branch analysis.</p>
+          <textarea id="pgn-import-textarea" rows="5" placeholder="[Event &quot;Casual Game&quot;]&#10;[White &quot;Player&quot;]&#10;[Black &quot;Opponent&quot;]&#10;&#10;1. e4 e5 2. Nf3 Nc6 ..." class="w-full bg-[#0d0d0f] text-zinc-200 border border-[#2a2a2e] rounded-lg px-3 py-2 text-xs font-mono focus:outline-none focus:border-amber-500 resize-y min-h-[100px]"></textarea>
+          <div class="flex flex-wrap gap-2 items-center">
+            <button id="btn-import-pgn" class="px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-bold text-xs shadow cursor-pointer transition-all">Load into Deep Dive</button>
+            <button id="btn-clear-pgn" class="px-3 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 font-semibold text-xs cursor-pointer transition-all">Clear</button>
+            <span id="pgn-import-status" class="text-[11px] text-zinc-500"></span>
+          </div>
+        </div>
+
+        <!-- CARD 4: Saved Games Manager -->
         <div class="bg-[#16161a] p-5 rounded-xl border border-[#2a2a2e] shadow-lg flex flex-col gap-4">
           <div class="border-b border-[#2a2a2e] pb-3 flex items-center justify-between">
             <h3 class="font-bold text-white text-sm uppercase tracking-wider flex items-center gap-2">
