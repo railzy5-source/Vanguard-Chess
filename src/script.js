@@ -11,6 +11,7 @@ import { Storage } from './storage.js';
 import { ChessClock } from './clock.js';
 import { OPENINGS_DATABASE, OpeningExplorer } from './openingBook.js';
 import { MoveClassifier } from './classifier.js';
+import { ToyController } from './toy.js';
 import { FactsEngine } from './factsEngine.js';
 import { LLMCoach } from './llmCoach.js';
 import {
@@ -39,6 +40,7 @@ class VanguardChessApp {
     this.engine = new ChessEngine();
     this.coach = new CoachNaomi();
     this.settings = Storage.getSettings();
+    this.toy = new ToyController();
     
     // Initialize LLM Coach
     this.llmCoach = new LLMCoach();
@@ -408,7 +410,56 @@ class VanguardChessApp {
     }
   }
 
+  bindToyControls() {
+    const btnConnect = document.getElementById('toy-connect');
+    if (!btnConnect) return;
+    const status = document.getElementById('toy-status');
+    const enable = document.getElementById('toy-enabled');
+    const slider = document.getElementById('toy-max');
+    const sliderLabel = document.getElementById('toy-max-label');
+    const btnTest = document.getElementById('toy-test');
+    const btnStop = document.getElementById('toy-stop');
+    const note = document.getElementById('toy-unsupported');
+
+    if (!ToyController.supported) {
+      note?.classList.remove('hidden');
+      btnConnect.disabled = true;
+      btnConnect.classList.add('opacity-40');
+    }
+
+    enable.checked = this.toy.enabled;
+    slider.value = this.toy.maxLevel;
+    sliderLabel.textContent = this.toy.maxLevel + ' / 20';
+
+    this.toy.onStatus((text, connected) => {
+      status.textContent = text;
+      btnConnect.textContent = connected ? 'Disconnect' : 'Connect toy';
+    });
+
+    btnConnect.addEventListener('click', async () => {
+      try {
+        if (this.toy.connected) this.toy.disconnect();
+        else await this.toy.connect();
+      } catch (err) {
+        // Closing the browser popup without choosing is normal, not an error.
+        status.textContent = err.name === 'NotFoundError' ? 'No toy selected' : (err.message || 'Could not connect');
+      }
+    });
+    enable.addEventListener('change', (e) => this.toy.setEnabled(e.target.checked));
+    slider.addEventListener('input', (e) => {
+      this.toy.setMaxLevel(Number(e.target.value));
+      sliderLabel.textContent = this.toy.maxLevel + ' / 20';
+    });
+    btnTest.addEventListener('click', () => this.toy.vibrate(6, 1000));
+    btnStop.addEventListener('click', () => this.toy.stop());
+
+    // Never leave a toy running if the tab is hidden or closed.
+    document.addEventListener('visibilitychange', () => { if (document.hidden) this.toy.stop(); });
+    window.addEventListener('beforeunload', () => this.toy.stop());
+  }
+
   bindEvents() {
+    this.bindToyControls();
     const tabs = document.querySelectorAll('.nav-tab');
     tabs.forEach(tab => {
       tab.addEventListener('click', (e) => {
@@ -990,6 +1041,9 @@ class VanguardChessApp {
       openingName: matchedOpeningName,
       facts: facts
     });
+
+    // Reward the player's move on the connected toy (does nothing if not connected)
+    this.toy.rewardForMove(classification);
 
     this.currentPlyIndex = this.moveHistory.length;
     this.updateMoveTable();
