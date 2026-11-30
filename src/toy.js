@@ -43,6 +43,22 @@ export const REWARD_TABLE = {
   // Inaccuracy, Mistake, Blunder: no entry = no buzz
 };
 
+// Newer Lovense toys use a service ID shaped like XXXX0001-00YY-4bd4-bbd5-a6920e4c5653,
+// where XXXX is two letters of the model code written as hex. We don't know the model
+// in advance, so ask the browser for every likely combination.
+(function addGeneratedServices() {
+  const hex = (c) => c.charCodeAt(0).toString(16);
+  const seconds = ['0', 'E', 'A', 'B', 'C'];
+  for (let a = 65; a <= 90; a++) {
+    for (const b of seconds) {
+      for (const suffix of ['0023', '0024']) {
+        const id = `${hex(String.fromCharCode(a))}${hex(b)}0001-${suffix}-4bd4-bbd5-a6920e4c5653`;
+        if (!LOVENSE_SERVICES.includes(id)) LOVENSE_SERVICES.push(id);
+      }
+    }
+  }
+})();
+
 const SETTINGS_KEY = 'vanguard_toy_settings';
 
 export class ToyController {
@@ -119,7 +135,13 @@ export class ToyController {
     });
 
     const server = await this.device.gatt.connect();
-    const services = await server.getPrimaryServices();
+    let services = [];
+    try {
+      services = await server.getPrimaryServices();
+    } catch (err) {
+      this.device.gatt.disconnect();
+      throw new Error(`Toy "${this.device.name}" uses a Bluetooth channel I don't recognise yet. Send this name to the developer.`);
+    }
 
     // Find the characteristic we can write commands to.
     for (const svc of services) {
