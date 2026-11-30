@@ -437,12 +437,15 @@ class VanguardChessApp {
     });
 
     btnConnect.addEventListener('click', async () => {
+      status.textContent = 'Opening Bluetooth…';
       try {
         if (this.toy.connected) this.toy.disconnect();
         else await this.toy.connect();
       } catch (err) {
-        // Closing the browser popup without choosing is normal, not an error.
-        status.textContent = err.name === 'NotFoundError' ? 'No toy selected' : (err.message || 'Could not connect');
+        console.error('Toy connect failed:', err);
+        const msg = err.message || String(err);
+        if (/cancel|chosen|no device selected/i.test(msg)) status.textContent = 'No toy selected';
+        else status.textContent = 'Could not connect: ' + msg;
       }
     });
     enable.addEventListener('change', (e) => this.toy.setEnabled(e.target.checked));
